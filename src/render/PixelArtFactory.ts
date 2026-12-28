@@ -1,0 +1,1257 @@
+import type { Texture } from 'pixi.js';
+import type { MerchantId, VillagerVariant } from '../sim/types';
+import {
+  applyColoredOutline,
+  bufferToTexture,
+  createBuffer,
+  drawAutumnLeavesOverlay,
+  drawContactShadow,
+  drawFoliageCluster,
+  drawJaggedRock,
+  drawSnowCap,
+  drawWoodPlanks,
+  fillEllipse,
+  fillPolygon,
+  fillRect,
+  hexToRgba,
+  setPx,
+  type PixelBuffer,
+} from './artPrimitives';
+import { PALETTE } from './palette';
+
+export interface ColonyTextures {
+  grassBase: Texture[];
+  grassDetail: Texture[];
+  stoneTop: Texture;
+  stoneCliffFront: Texture;
+  floorWood: Texture;
+  farmland: Texture;
+  wheatVariants: Texture[];
+  oreDeposit: Texture;
+  treeSmallTrunk: Texture;
+  treeSmallCanopy: Texture;
+  treeLargeTrunk: Texture;
+  treeLargeCanopy: Texture;
+  bed: Texture;
+  bedBlanketOverlay: Texture;
+  crate: Texture;
+  barrel: Texture;
+  workbench: Texture;
+  torch: Texture;
+  flowerPot: Texture;
+  oven: Texture;
+  smelter: Texture;
+  anvil: Texture;
+  fences: Texture[];
+  villagerFrames: Record<VillagerVariant, Texture[]>;
+  villagerPortraits: Record<VillagerVariant, string>;
+  merchants: Record<MerchantId, [Texture, Texture]>;
+  merchantPortraits: Record<MerchantId, string>;
+  merchantCarts: Record<MerchantId, [Texture, Texture, Texture, Texture]>;
+  merchantStalls: Record<MerchantId, [Texture, Texture]>;
+  idleBubble: Texture;
+  sleepBubble: Texture;
+  coldBubble: Texture;
+  chatBubble: Texture;
+  taskMarker: Texture;
+  doorWood: Texture;
+  walls: Texture[];
+  seasonal: {
+    snowCapWall: Texture;
+    snowCapDoor: Texture;
+    snowCapCliff: Texture;
+    snowCapOre: Texture;
+    snowCapProp: Texture;
+    snowCapSmelter: Texture;
+    snowCapAnvil: Texture;
+    snowCapWheat: Texture;
+    snowCapCart: Texture;
+    snowCapStall: Texture;
+    autumnLeavesWall: Texture;
+    autumnLeavesGround: Texture;
+    autumnLeavesStall: Texture;
+  };
+}
+
+function createGrassBase(variant: number): Texture {
+  const buf = createBuffer(16, 16);
+  const baseColor =
+    variant === 0 ? PALETTE.grass.midtone : variant === 1 ? PALETTE.grass.shadow : PALETTE.grass.highlight;
+  fillRect(buf, 0, 0, 16, 16, baseColor);
+  return bufferToTexture(buf);
+}
+
+function createGrassDetail(variant: number): Texture {
+  const buf = createBuffer(16, 16);
+  if (variant === 0) {
+    fillRect(buf, 5, 7, 1, 2, PALETTE.grass.tuftDark);
+    fillRect(buf, 6, 9, 2, 1, PALETTE.grass.tuftDark);
+    fillRect(buf, 8, 7, 1, 2, PALETTE.grass.tuftLight);
+    fillRect(buf, 11, 11, 1, 2, PALETTE.grass.tuftLight);
+    fillRect(buf, 12, 12, 1, 1, PALETTE.grass.tuftDark);
+  } else if (variant === 1) {
+    fillRect(buf, 3, 9, 1, 2, PALETTE.grass.tuftDark);
+    fillRect(buf, 4, 11, 1, 1, PALETTE.grass.tuftDark);
+    fillRect(buf, 5, 8, 1, 3, PALETTE.grass.tuftLight);
+    fillRect(buf, 6, 11, 1, 1, PALETTE.grass.tuftDark);
+    fillRect(buf, 7, 9, 1, 2, PALETTE.grass.tuftLight);
+  } else {
+    fillRect(buf, 6, 6, 1, 1, PALETTE.grass.flowerPetal);
+    fillRect(buf, 6, 8, 1, 1, PALETTE.grass.flowerPetal);
+    fillRect(buf, 5, 7, 1, 1, PALETTE.grass.flowerPetal);
+    fillRect(buf, 7, 7, 1, 1, PALETTE.grass.flowerPetal);
+    fillRect(buf, 6, 7, 1, 1, PALETTE.grass.flowerCenter);
+
+    fillRect(buf, 12, 12, 1, 1, PALETTE.grass.flowerPetal);
+    fillRect(buf, 12, 14, 1, 1, PALETTE.grass.flowerPetal);
+    fillRect(buf, 11, 13, 1, 1, PALETTE.grass.flowerPetal);
+    fillRect(buf, 13, 13, 1, 1, PALETTE.grass.flowerPetal);
+    fillRect(buf, 12, 13, 1, 1, PALETTE.grass.flowerCenter);
+  }
+  return bufferToTexture(buf);
+}
+
+function createStoneTop(): Texture {
+  const buf = createBuffer(16, 16);
+  fillRect(buf, 0, 0, 16, 16, PALETTE.warmStone.midtone);
+  fillRect(buf, 3, 4, 1, 1, PALETTE.warmStone.highlight);
+  fillRect(buf, 11, 3, 1, 1, PALETTE.warmStone.shadow);
+  fillRect(buf, 8, 11, 1, 1, PALETTE.warmStone.highlight);
+  fillRect(buf, 13, 12, 1, 1, PALETTE.warmStone.shadow);
+  return bufferToTexture(buf);
+}
+
+function createStoneCliffFront(): Texture {
+  const buf = createBuffer(16, 14);
+  const heights = [9, 10, 10, 9, 10, 11, 10, 9, 10, 10, 9, 10, 11, 10, 9, 9];
+  for (let x = 0; x < 16; x++) {
+    const h = heights[x];
+    fillRect(buf, x, h, 1, 3, PALETTE.shadow.contact, 85);
+    fillRect(buf, x, 0, 1, 2, PALETTE.warmStone.highlight);
+    fillRect(buf, x, 2, 1, h - 3, PALETTE.warmStone.cliffFace);
+    fillRect(buf, x, h - 1, 1, 1, PALETTE.warmStone.outline);
+  }
+  fillRect(buf, 2, 2, 1, 6, PALETTE.warmStone.fissure);
+  fillRect(buf, 3, 3, 1, 4, PALETTE.warmStone.shadow);
+  fillRect(buf, 7, 3, 1, 5, PALETTE.warmStone.fissure);
+  fillRect(buf, 11, 2, 1, 7, PALETTE.warmStone.fissure);
+  fillRect(buf, 12, 4, 1, 4, PALETTE.warmStone.shadow);
+  return bufferToTexture(buf);
+}
+
+function createWoodFloor(): Texture {
+  const buf = createBuffer(16, 16);
+  drawWoodPlanks(buf, 0, 0, 16, 16);
+  fillRect(buf, 2, 1, 3, 1, PALETTE.wood.plankHighlight);
+  fillRect(buf, 8, 9, 3, 1, PALETTE.wood.plankHighlight);
+  return bufferToTexture(buf);
+}
+
+function createFarmland(): Texture {
+  const buf = createBuffer(16, 16);
+  fillRect(buf, 0, 0, 16, 16, PALETTE.soil.midtone);
+  for (const y of [2, 6, 10, 14]) {
+    fillRect(buf, 0, y, 16, 1, PALETTE.soil.shadow);
+  }
+  fillRect(buf, 2, 4, 4, 1, PALETTE.soil.highlight);
+  fillRect(buf, 10, 8, 4, 1, PALETTE.soil.highlight);
+  fillRect(buf, 4, 12, 5, 1, PALETTE.soil.highlight);
+  return bufferToTexture(buf);
+}
+
+function createWheatClump(variant: number): Texture {
+  const buf = createBuffer(18, 18);
+  const isRipe = variant >= 2;
+  const flip = variant % 2 === 1;
+
+  const stalkColor = isRipe ? PALETTE.wheat.stalkRipe : PALETTE.wheat.stalkGrow;
+  const grainMid = isRipe ? PALETTE.wheat.ripeMid : PALETTE.wheat.growMid;
+  const grainLight = isRipe ? PALETTE.wheat.ripeLight : PALETTE.wheat.growLight;
+
+  const px = (x: number, y: number, hex: string): void => {
+    setPx(buf, flip ? 17 - x : x, y, hexToRgba(hex, 255));
+  };
+
+  drawContactShadow(buf, 9, 15, 5, 2, 75);
+
+  px(5, 14, PALETTE.wheat.leafDark);
+  px(6, 13, PALETTE.wheat.leafLight);
+  px(12, 14, PALETTE.wheat.leafDark);
+  px(11, 13, PALETTE.wheat.leafLight);
+  px(8, 14, PALETTE.wheat.leafDark);
+  px(9, 14, PALETTE.wheat.leafLight);
+
+  const stalks: { baseX: number; points: [number, number][]; tip: [number, number][] }[] = [
+    { baseX: 7, points: [[6, 13], [5, 11], [4, 9]], tip: [[3, 7], [4, 8], [3, 8], [4, 6]] },
+    { baseX: 8, points: [[7, 13], [7, 10], [6, 8]], tip: [[6, 5], [6, 6], [7, 6], [6, 7]] },
+    { baseX: 9, points: [[9, 13], [9, 10], [9, 8]], tip: [[9, 4], [9, 5], [10, 5], [9, 6], [10, 6]] },
+    { baseX: 10, points: [[10, 13], [11, 10], [11, 8]], tip: [[11, 5], [12, 6], [11, 6], [12, 7]] },
+    { baseX: 11, points: [[11, 13], [12, 11], [13, 9]], tip: [[14, 7], [13, 8], [14, 8], [13, 9]] },
+  ];
+
+  for (const s of stalks) {
+    px(s.baseX, 14, PALETTE.wheat.leafLight);
+    for (const [sx, sy] of s.points) px(sx, sy, stalkColor);
+    s.tip.forEach(([tx, ty], idx) => px(tx, ty, idx % 2 === 0 ? grainLight : grainMid));
+  }
+
+  applyColoredOutline(buf, PALETTE.soil.outline);
+  return bufferToTexture(buf);
+}
+
+function createWall(mask: number): Texture {
+  const buf = createBuffer(16, 24);
+  const hasN = (mask & 1) !== 0;
+  const hasE = (mask & 2) !== 0;
+  const hasS = (mask & 4) !== 0;
+  const hasW = (mask & 8) !== 0;
+
+  fillRect(buf, 2, 2, 12, 14, PALETTE.wood.midtone);
+  fillRect(buf, 3, 3, 10, 3, PALETTE.wood.highlight);
+
+  if (hasN) {
+    fillRect(buf, 2, 0, 12, 4, PALETTE.wood.midtone);
+    fillRect(buf, 3, 0, 10, 3, PALETTE.wood.highlight);
+  }
+  if (hasE) {
+    fillRect(buf, 12, 2, 4, 14, PALETTE.wood.midtone);
+    fillRect(buf, 12, 3, 4, 3, PALETTE.wood.highlight);
+  }
+  if (hasW) {
+    fillRect(buf, 0, 2, 4, 14, PALETTE.wood.midtone);
+    fillRect(buf, 0, 3, 4, 3, PALETTE.wood.highlight);
+  }
+  if (hasS) {
+    fillRect(buf, 2, 14, 12, 10, PALETTE.wood.midtone);
+  } else {
+    const fx = hasW ? 0 : 2;
+    const fw = 12 + (hasW ? 2 : 0) + (hasE ? 2 : 0);
+    fillRect(buf, fx, 14, fw, 7, PALETTE.wood.shadow);
+    fillRect(buf, fx, 14, fw, 1, PALETTE.wood.plankHighlight);
+    fillRect(buf, fx + 2, 15, 1, 5, PALETTE.wood.seam);
+    fillRect(buf, fx + fw - 3, 15, 1, 5, PALETTE.wood.seam);
+  }
+
+  applyColoredOutline(buf, PALETTE.wood.outlineWall);
+
+  if (!hasS) {
+    const fx = hasW ? 0 : 2;
+    const fw = 12 + (hasW ? 2 : 0) + (hasE ? 2 : 0);
+    fillRect(buf, fx, 22, fw, 2, PALETTE.shadow.contact, 75);
+  }
+  return bufferToTexture(buf);
+}
+
+function createTreeSmallTrunk(): Texture {
+  const buf = createBuffer(24, 32);
+  drawContactShadow(buf, 12, 29, 8, 3, 75);
+  fillRect(buf, 10, 17, 4, 11, PALETTE.wood.barkMid);
+  fillRect(buf, 9, 26, 6, 3, PALETTE.wood.barkMid);
+  fillRect(buf, 8, 27, 2, 2, PALETTE.wood.barkShadow);
+  fillRect(buf, 14, 27, 2, 2, PALETTE.wood.barkShadow);
+  fillRect(buf, 11, 18, 1, 9, PALETTE.wood.barkLight);
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createTreeSmallCanopy(): Texture {
+  const buf = createBuffer(24, 32);
+  drawFoliageCluster(buf, [
+    { cx: 8, cy: 16, rx: 6, ry: 5, color: PALETTE.foliage.midShadow },
+    { cx: 16, cy: 16, rx: 6, ry: 5, color: PALETTE.foliage.midShadow },
+    { cx: 12, cy: 11, rx: 7, ry: 6, color: PALETTE.foliage.midtone },
+    { cx: 9, cy: 13, rx: 5, ry: 4, color: PALETTE.foliage.midtone },
+    { cx: 15, cy: 13, rx: 5, ry: 4, color: PALETTE.foliage.midtone },
+    { cx: 10, cy: 9, rx: 4, ry: 3, color: PALETTE.foliage.highlight },
+  ]);
+  fillRect(buf, 8, 7, 3, 2, PALETTE.foliage.bright);
+  fillRect(buf, 14, 11, 2, 2, PALETTE.foliage.highlight);
+  applyColoredOutline(buf, PALETTE.foliage.outline);
+  return bufferToTexture(buf);
+}
+
+function createTreeLargeTrunk(): Texture {
+  const buf = createBuffer(32, 48);
+  drawContactShadow(buf, 16, 44, 12, 4, 80);
+  fillRect(buf, 12, 24, 8, 18, PALETTE.wood.barkMid);
+  fillRect(buf, 10, 39, 12, 4, PALETTE.wood.barkMid);
+  fillRect(buf, 8, 41, 4, 3, PALETTE.wood.barkShadow);
+  fillRect(buf, 20, 41, 4, 3, PALETTE.wood.barkShadow);
+  fillRect(buf, 14, 25, 2, 16, PALETTE.wood.barkLight);
+  fillRect(buf, 18, 28, 1, 12, PALETTE.wood.dark);
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createTreeLargeCanopy(): Texture {
+  const buf = createBuffer(32, 48);
+  drawFoliageCluster(buf, [
+    { cx: 9, cy: 24, rx: 7, ry: 6, color: PALETTE.foliage.shadow },
+    { cx: 23, cy: 24, rx: 7, ry: 6, color: PALETTE.foliage.shadow },
+    { cx: 16, cy: 26, rx: 9, ry: 6, color: PALETTE.foliage.midShadow },
+    { cx: 11, cy: 17, rx: 7, ry: 6, color: PALETTE.foliage.midtone },
+    { cx: 21, cy: 18, rx: 7, ry: 6, color: PALETTE.foliage.midtone },
+    { cx: 16, cy: 12, rx: 8, ry: 7, color: PALETTE.foliage.midtone },
+    { cx: 13, cy: 10, rx: 5, ry: 4, color: PALETTE.foliage.highlight },
+    { cx: 19, cy: 14, rx: 4, ry: 3, color: PALETTE.foliage.highlight },
+    { cx: 9, cy: 16, rx: 3, ry: 2, color: PALETTE.foliage.highlight },
+  ]);
+  fillRect(buf, 11, 7, 4, 2, PALETTE.foliage.bright);
+  fillRect(buf, 17, 11, 2, 2, PALETTE.foliage.bright);
+  applyColoredOutline(buf, PALETTE.foliage.outline);
+  return bufferToTexture(buf);
+}
+
+function createOreDeposit(): Texture {
+  const buf = createBuffer(32, 32);
+  // Dark recessed rock hollow / crater beneath ore so it sits IN the rock
+  fillEllipse(buf, 16, 23, 14, 5, PALETTE.warmStone.fissure, 160);
+  drawContactShadow(buf, 16, 26, 13, 4, 90);
+
+  fillPolygon(buf, [[4, 24], [7, 18], [13, 20], [11, 26]], PALETTE.warmStone.cliffFace);
+  fillPolygon(buf, [[19, 21], [25, 17], [28, 23], [22, 26]], PALETTE.warmStone.fissure);
+  fillPolygon(buf, [[10, 24], [16, 21], [22, 24], [16, 27]], PALETTE.warmStone.shadow);
+
+  drawJaggedRock(buf, [[6, 21], [8, 12], [13, 15], [12, 22]], [[8, 12], [11, 13], [10, 18], [7, 17]], PALETTE.ore.deepMid, PALETTE.ore.bright);
+  drawJaggedRock(buf, [[19, 21], [21, 11], [26, 14], [25, 21]], [[21, 11], [24, 13], [23, 17], [20, 16]], PALETTE.ore.deepMid, PALETTE.ore.highlight);
+  drawJaggedRock(buf, [[12, 16], [15, 5], [20, 8], [19, 17]], [[15, 5], [18, 7], [16, 14], [13, 12]], PALETTE.ore.midtone, PALETTE.ore.highlight);
+  fillRect(buf, 15, 6, 2, 3, PALETTE.ore.spark);
+  drawJaggedRock(buf, [[9, 23], [11, 15], [16, 17], [15, 24]], [[11, 15], [14, 16], [13, 20], [10, 19]], PALETTE.ore.midtone, PALETTE.ore.highlight);
+  drawJaggedRock(buf, [[16, 24], [18, 14], [23, 17], [21, 24]], [[16, 17], [19, 15], [20, 20], [17, 22]], PALETTE.ore.shadow, PALETTE.ore.midtone);
+  fillRect(buf, 18, 15, 2, 2, PALETTE.ore.highlight);
+
+  fillRect(buf, 13, 16, 1, 5, PALETTE.ore.shadow);
+  fillRect(buf, 19, 17, 1, 4, PALETTE.ore.shadow);
+
+  applyColoredOutline(buf, PALETTE.ore.outline);
+
+  // Small scattered pebbles around the ore hollow
+  fillRect(buf, 3, 25, 2, 1, PALETTE.warmStone.shadow);
+  fillRect(buf, 27, 24, 2, 2, PALETTE.warmStone.shadow);
+  fillRect(buf, 27, 24, 1, 1, PALETTE.warmStone.highlight);
+  fillRect(buf, 15, 28, 2, 1, PALETTE.warmStone.fissure);
+  return bufferToTexture(buf);
+}
+
+function createBed(): Texture {
+  const buf = createBuffer(18, 32);
+  drawContactShadow(buf, 9, 29, 7, 2, 80);
+
+  fillRect(buf, 2, 3, 14, 25, PALETTE.wood.shadow);
+  fillRect(buf, 3, 4, 12, 3, PALETTE.wood.midtone);
+  fillRect(buf, 2, 26, 14, 2, PALETTE.wood.seam);
+
+  fillRect(buf, 4, 7, 10, 6, PALETTE.fabric.midtone);
+  fillRect(buf, 5, 8, 8, 3, PALETTE.fabric.highlight);
+  fillRect(buf, 4, 12, 10, 1, PALETTE.fabric.shadow);
+
+  // Warm dusty terracotta blanket matching honey-wood interior
+  fillRect(buf, 3, 13, 12, 13, PALETTE.fabric.terracottaMid);
+  fillRect(buf, 3, 13, 12, 3, PALETTE.fabric.terracottaLight);
+  fillRect(buf, 3, 16, 12, 1, PALETTE.fabric.terracottaShadow);
+  fillRect(buf, 4, 22, 10, 4, PALETTE.fabric.terracottaShadow);
+
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createBedBlanketOverlay(): Texture {
+  const buf = createBuffer(18, 32);
+  // Only the folded dusty terracotta blanket & lower frame border to render ABOVE sleeping villager
+  fillRect(buf, 3, 13, 12, 13, PALETTE.fabric.terracottaMid);
+  fillRect(buf, 3, 13, 12, 3, PALETTE.fabric.terracottaLight);
+  fillRect(buf, 3, 16, 12, 1, PALETTE.fabric.terracottaShadow);
+  fillRect(buf, 4, 22, 10, 4, PALETTE.fabric.terracottaShadow);
+  fillRect(buf, 2, 13, 1, 13, PALETTE.wood.outline);
+  fillRect(buf, 15, 13, 1, 13, PALETTE.wood.outline);
+  fillRect(buf, 2, 26, 14, 2, PALETTE.wood.seam);
+  fillRect(buf, 2, 28, 14, 1, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createCrate(): Texture {
+  const buf = createBuffer(16, 20);
+  drawContactShadow(buf, 8, 17, 6, 2, 75);
+  fillRect(buf, 2, 3, 12, 13, PALETTE.wood.shadow);
+  fillRect(buf, 3, 4, 10, 2, PALETTE.wood.highlight);
+  fillRect(buf, 3, 6, 10, 1, PALETTE.wood.seam);
+  fillRect(buf, 3, 7, 10, 2, PALETTE.wood.midtone);
+  fillRect(buf, 3, 10, 10, 2, PALETTE.wood.plankMid);
+  fillRect(buf, 3, 12, 10, 1, PALETTE.wood.dark);
+  fillRect(buf, 3, 13, 10, 2, PALETTE.wood.plankAlt);
+  fillRect(buf, 2, 4, 2, 12, PALETTE.wood.plankHighlight);
+  fillRect(buf, 12, 4, 2, 12, PALETTE.wood.plankHighlight);
+
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createBarrel(): Texture {
+  const buf = createBuffer(16, 20);
+  drawContactShadow(buf, 8, 17, 6, 2, 75);
+  fillEllipse(buf, 8, 6, 5, 3, PALETTE.wood.midtone);
+  fillRect(buf, 3, 6, 10, 9, PALETTE.wood.plankAlt);
+  fillEllipse(buf, 8, 15, 5, 2, PALETTE.wood.shadow);
+  fillRect(buf, 5, 7, 1, 8, PALETTE.wood.seam);
+  fillRect(buf, 10, 7, 1, 8, PALETTE.wood.seam);
+  fillEllipse(buf, 8, 6, 3, 2, PALETTE.wood.plankMid);
+  fillRect(buf, 3, 8, 10, 2, PALETTE.iron.midtone);
+  fillRect(buf, 5, 8, 4, 1, PALETTE.iron.highlight);
+  fillRect(buf, 3, 13, 10, 2, PALETTE.iron.midtone);
+  fillRect(buf, 5, 13, 4, 1, PALETTE.iron.highlight);
+
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createWorkbench(): Texture {
+  const buf = createBuffer(32, 24);
+  drawContactShadow(buf, 16, 20, 13, 2, 75);
+  fillRect(buf, 4, 14, 3, 6, PALETTE.wood.seam);
+  fillRect(buf, 25, 14, 3, 6, PALETTE.wood.seam);
+  fillRect(buf, 3, 12, 26, 4, PALETTE.wood.shadow);
+  fillRect(buf, 2, 5, 28, 7, PALETTE.wood.midtone);
+  fillRect(buf, 3, 6, 26, 2, PALETTE.wood.highlight);
+  fillRect(buf, 3, 9, 26, 1, PALETTE.wood.plankMid);
+
+  fillRect(buf, 6, 5, 8, 5, PALETTE.fabric.midtone);
+  fillRect(buf, 10, 5, 1, 5, PALETTE.fabric.shadow);
+  fillRect(buf, 7, 6, 2, 1, PALETTE.fabric.ink);
+  fillRect(buf, 11, 7, 2, 1, PALETTE.fabric.ink);
+
+  fillRect(buf, 21, 7, 4, 3, PALETTE.fabric.terracottaMid);
+  fillRect(buf, 20, 4, 2, 3, PALETTE.foliage.midtone);
+  fillRect(buf, 22, 3, 2, 4, PALETTE.grass.midtone);
+  fillRect(buf, 24, 4, 2, 3, PALETTE.foliage.midtone);
+
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function bufferToCroppedPortraitDataUrl(
+  buf: PixelBuffer,
+  cropW = 16,
+  cropH = 18
+): string {
+  const canvas = document.createElement('canvas');
+  canvas.width = cropW;
+  canvas.height = cropH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+  const img = ctx.createImageData(cropW, cropH);
+  for (let y = 0; y < cropH; y++) {
+    for (let x = 0; x < cropW; x++) {
+      const srcIdx = (y * buf.width + x) * 4;
+      const dstIdx = (y * cropW + x) * 4;
+      img.data[dstIdx] = buf.data[srcIdx];
+      img.data[dstIdx + 1] = buf.data[srcIdx + 1];
+      img.data[dstIdx + 2] = buf.data[srcIdx + 2];
+      img.data[dstIdx + 3] = buf.data[srcIdx + 3];
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas.toDataURL('image/png');
+}
+
+function createChibiVillagerBuffer(variant: VillagerVariant, frame: number): PixelBuffer {
+  const buf = createBuffer(16, 24);
+  const bobY = frame === 1 || frame === 3 ? -1 : 0;
+  const leftStep = frame === 1 ? -1 : frame === 3 ? 1 : 0;
+  const rightStep = frame === 1 ? 1 : frame === 3 ? -1 : 0;
+
+  const tunicColor =
+    variant === 'budi'
+      ? PALETTE.foliage.midtone
+      : variant === 'eight'
+        ? PALETTE.wood.midtone
+        : PALETTE.fabric.midtone;
+  const pantsColor =
+    variant === 'budi'
+      ? PALETTE.wood.shadow
+      : variant === 'eight'
+        ? PALETTE.fabric.slateShadow
+        : PALETTE.fabric.slateMid;
+  const hairColor =
+    variant === 'eight'
+      ? PALETTE.shadow.midtone
+      : variant === 'budi'
+        ? PALETTE.foliage.shadow
+        : PALETTE.character.hairMid;
+  const hairHi =
+    variant === 'eight'
+      ? PALETTE.shadow.highlight
+      : variant === 'budi'
+        ? PALETTE.foliage.highlight
+        : PALETTE.character.hairHighlight;
+
+  drawContactShadow(buf, 8, 22, 5, 2, 85);
+
+  fillRect(buf, 5, 20 + Math.min(0, leftStep), 2, 2, PALETTE.character.boot);
+  fillRect(buf, 9, 20 + Math.min(0, rightStep), 2, 2, PALETTE.character.boot);
+
+  fillRect(buf, 5, 17 + bobY, 6, 3, pantsColor);
+  fillRect(buf, 5, 19 + bobY, 6, 1, PALETTE.fabric.slateShadow);
+
+  fillRect(buf, 4, 13 + bobY, 8, 4, tunicColor);
+  fillRect(buf, 5, 16 + bobY, 6, 1, PALETTE.wood.shadow);
+
+  fillRect(buf, 3, 13 + bobY + Math.max(0, rightStep), 1, 3, tunicColor);
+  fillRect(buf, 3, 16 + bobY + Math.max(0, rightStep), 1, 1, PALETTE.character.skinMid);
+  fillRect(buf, 12, 13 + bobY + Math.max(0, leftStep), 1, 3, tunicColor);
+  fillRect(buf, 12, 16 + bobY + Math.max(0, leftStep), 1, 1, PALETTE.character.skinMid);
+
+  fillRect(buf, 4, 5 + bobY, 8, 7, PALETTE.character.skinMid);
+  fillRect(buf, 5, 11 + bobY, 6, 1, PALETTE.character.skinShadow);
+
+  fillRect(buf, 5, 9 + bobY, 1, 2, PALETTE.character.eye);
+  fillRect(buf, 10, 9 + bobY, 1, 2, PALETTE.character.eye);
+
+  fillRect(buf, 4, 3 + bobY, 8, 3, hairColor);
+  fillRect(buf, 5, 4 + bobY, 6, 1, hairHi);
+  fillRect(buf, 4, 6 + bobY, 2, 1, hairColor);
+  fillRect(buf, 7, 6 + bobY, 2, 1, hairColor);
+  fillRect(buf, 10, 6 + bobY, 2, 1, hairColor);
+  fillRect(buf, 3, 5 + bobY, 1, 6, hairColor);
+  fillRect(buf, 12, 5 + bobY, 1, 6, hairColor);
+
+  applyColoredOutline(buf, PALETTE.character.outline);
+  return buf;
+}
+
+function createChibiPakBudiBuffer(frame = 0): PixelBuffer {
+  const buf = createBuffer(16, 24);
+  drawContactShadow(buf, 8, 22, 5, 2, 85);
+
+  const bob = frame === 1 ? 1 : 0;
+  // Boots
+  fillRect(buf, 5, 20, 2, 2, PALETTE.character.boot);
+  fillRect(buf, 9, 20, 2, 2, PALETTE.character.boot);
+
+  // Green merchant robe
+  fillRect(buf, 4, 13 + bob, 8, 7 - bob, PALETTE.foliage.midtone);
+  fillRect(buf, 4, 18, 8, 2, PALETTE.foliage.shadow);
+  fillRect(buf, 5, 16 + bob, 6, 1, PALETTE.wood.shadow);
+
+  // Book held in front (page flip on frame 1)
+  fillRect(buf, 3, 14 + bob, 4, 4, PALETTE.wood.midtone);
+  fillRect(buf, 4, 15 + bob, 2, 2, frame === 1 ? PALETTE.fabric.highlight : PALETTE.fabric.midtone);
+
+  // Head + white hair & white beard
+  fillRect(buf, 4, 5 + bob, 8, 7, PALETTE.character.skinMid);
+  fillRect(buf, 5, 9 + bob, 1, 1, PALETTE.character.eye);
+  fillRect(buf, 10, 9 + bob, 1, 1, PALETTE.character.eye);
+  fillRect(buf, 4, 3 + bob, 8, 3, PALETTE.fabric.highlight);
+  fillRect(buf, 3, 5 + bob, 1, 4, PALETTE.fabric.midtone);
+  fillRect(buf, 12, 5 + bob, 1, 4, PALETTE.fabric.midtone);
+  fillRect(buf, 5, 11 + bob, 6, 3, PALETTE.fabric.highlight);
+  fillRect(buf, 6, 13 + bob, 4, 1, PALETTE.fabric.shadow);
+
+  applyColoredOutline(buf, PALETTE.character.outline);
+  return buf;
+}
+
+function createFence(mask: number): Texture {
+  const buf = createBuffer(16, 20);
+  const hasN = (mask & 1) !== 0;
+  const hasE = (mask & 2) !== 0;
+  const hasS = (mask & 4) !== 0;
+  const hasW = (mask & 8) !== 0;
+
+  drawContactShadow(buf, 8, 18, 5, 2, 70);
+  // Center wooden post (3/4 top + front)
+  fillRect(buf, 6, 4, 4, 13, PALETTE.wood.midtone);
+  fillRect(buf, 6, 4, 4, 3, PALETTE.wood.highlight);
+  fillRect(buf, 6, 13, 4, 4, PALETTE.wood.shadow);
+
+  if (hasE) {
+    fillRect(buf, 10, 7, 6, 2, PALETTE.wood.midtone);
+    fillRect(buf, 10, 12, 6, 2, PALETTE.wood.shadow);
+  }
+  if (hasW) {
+    fillRect(buf, 0, 7, 6, 2, PALETTE.wood.midtone);
+    fillRect(buf, 0, 12, 6, 2, PALETTE.wood.shadow);
+  }
+  if (hasN) {
+    fillRect(buf, 7, 0, 2, 5, PALETTE.wood.midtone);
+  }
+  if (hasS) {
+    fillRect(buf, 7, 16, 2, 4, PALETTE.wood.shadow);
+  }
+
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createTorch(): Texture {
+  const buf = createBuffer(16, 20);
+  drawContactShadow(buf, 8, 18, 4, 1, 70);
+  // Post
+  fillRect(buf, 7, 9, 2, 9, PALETTE.wood.shadow);
+  fillRect(buf, 6, 7, 4, 3, PALETTE.iron.midtone);
+  // Warm flame
+  fillRect(buf, 6, 4, 4, 3, PALETTE.ore.bright);
+  fillRect(buf, 7, 2, 2, 3, PALETTE.ore.highlight);
+  fillRect(buf, 7, 3, 2, 2, PALETTE.ore.spark);
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createFlowerPot(): Texture {
+  const buf = createBuffer(16, 20);
+  drawContactShadow(buf, 8, 17, 5, 2, 70);
+  // Terracotta pot
+  fillRect(buf, 5, 11, 6, 5, PALETTE.fabric.terracottaMid);
+  fillRect(buf, 4, 10, 8, 2, PALETTE.fabric.terracottaLight);
+  fillRect(buf, 6, 14, 4, 2, PALETTE.fabric.terracottaShadow);
+  // Leaves & bright blossoms
+  fillRect(buf, 5, 6, 6, 4, PALETTE.foliage.midtone);
+  fillRect(buf, 6, 5, 4, 2, PALETTE.foliage.highlight);
+  fillRect(buf, 5, 5, 2, 2, PALETTE.ore.spark);
+  fillRect(buf, 9, 6, 2, 2, PALETTE.grass.flowerPetal);
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createOven(): Texture {
+  const buf = createBuffer(16, 24);
+  drawContactShadow(buf, 8, 21, 7, 2, 80);
+  // Warm stone hearth body (3/4 top + front)
+  fillRect(buf, 2, 6, 12, 14, PALETTE.warmStone.cliffFace);
+  fillRect(buf, 2, 4, 12, 5, PALETTE.warmStone.midtone);
+  fillRect(buf, 3, 5, 10, 2, PALETTE.warmStone.highlight);
+  // Chimney top
+  fillRect(buf, 5, 1, 6, 4, PALETTE.warmStone.shadow);
+  fillRect(buf, 6, 2, 4, 1, PALETTE.warmStone.fissure);
+  // Glowing fire opening
+  fillRect(buf, 5, 13, 6, 6, PALETTE.ore.shadow);
+  fillRect(buf, 6, 14, 4, 4, PALETTE.ore.bright);
+  fillRect(buf, 7, 15, 2, 2, PALETTE.ore.spark);
+  applyColoredOutline(buf, PALETTE.warmStone.outline);
+  return bufferToTexture(buf);
+}
+
+function createSmelter(): Texture {
+  const buf = createBuffer(16, 24);
+  drawContactShadow(buf, 8, 22, 7, 2, 85);
+  // Heavy stone smelting furnace body (3/4 top + front)
+  fillRect(buf, 2, 6, 12, 15, PALETTE.warmStone.cliffFace);
+  fillRect(buf, 2, 4, 12, 5, PALETTE.warmStone.midtone);
+  fillRect(buf, 3, 5, 10, 2, PALETTE.warmStone.highlight);
+  // Iron chimney pipe & collar
+  fillRect(buf, 5, 1, 6, 4, PALETTE.iron.midtone);
+  fillRect(buf, 6, 1, 2, 3, PALETTE.iron.highlight);
+  fillRect(buf, 4, 4, 8, 1, PALETTE.iron.shadow);
+  // Bright glowing orange furnace mouth
+  fillRect(buf, 4, 13, 8, 7, PALETTE.ore.shadow);
+  fillRect(buf, 5, 14, 6, 5, PALETTE.ore.bright);
+  fillRect(buf, 6, 15, 4, 3, PALETTE.ore.highlight);
+  fillRect(buf, 7, 16, 2, 2, PALETTE.ore.spark);
+  applyColoredOutline(buf, PALETTE.warmStone.outline);
+  return bufferToTexture(buf);
+}
+
+function createAnvil(): Texture {
+  const buf = createBuffer(16, 20);
+  drawContactShadow(buf, 8, 18, 6, 2, 80);
+  // Thick wooden stump base
+  fillRect(buf, 4, 11, 8, 7, PALETTE.wood.barkMid);
+  fillRect(buf, 5, 12, 2, 5, PALETTE.wood.barkLight);
+  fillRect(buf, 4, 16, 8, 2, PALETTE.wood.barkShadow);
+  // Dark iron anvil top (3/4 top + horn)
+  fillRect(buf, 2, 6, 12, 3, PALETTE.iron.highlight);
+  fillRect(buf, 3, 8, 10, 2, PALETTE.iron.midtone);
+  fillRect(buf, 5, 10, 6, 2, PALETTE.iron.shadow);
+  fillRect(buf, 1, 7, 2, 2, PALETTE.iron.midtone); // anvil horn
+  applyColoredOutline(buf, PALETTE.iron.outline);
+  return bufferToTexture(buf);
+}
+
+function createSleepBubble(): Texture {
+  const buf = createBuffer(12, 13);
+  fillRect(buf, 2, 1, 8, 8, PALETTE.fabric.highlight);
+  fillRect(buf, 1, 2, 10, 6, PALETTE.fabric.highlight);
+  fillRect(buf, 2, 8, 8, 1, PALETTE.fabric.shadow);
+  fillRect(buf, 5, 9, 2, 2, PALETTE.fabric.shadow);
+  // 'Z' icon
+  fillRect(buf, 4, 3, 4, 1, PALETTE.fabric.slateMid);
+  fillRect(buf, 6, 4, 1, 1, PALETTE.fabric.slateMid);
+  fillRect(buf, 5, 5, 1, 1, PALETTE.fabric.slateMid);
+  fillRect(buf, 4, 6, 4, 1, PALETTE.fabric.slateMid);
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createDoorWood(): Texture {
+  const buf = createBuffer(16, 24);
+  // Top frame header (kusen atas 3/4)
+  fillRect(buf, 1, 2, 14, 5, PALETTE.wood.midtone);
+  fillRect(buf, 2, 3, 12, 2, PALETTE.wood.highlight);
+  // Left & right door jambs (kusen samping)
+  fillRect(buf, 1, 7, 2, 15, PALETTE.wood.shadow);
+  fillRect(buf, 13, 7, 2, 15, PALETTE.wood.shadow);
+  // Recessed wooden door panel
+  fillRect(buf, 3, 7, 10, 14, PALETTE.wood.plankAlt);
+  fillRect(buf, 4, 8, 8, 12, PALETTE.wood.plankMid);
+  fillRect(buf, 7, 8, 1, 12, PALETTE.wood.seam); // plank seam
+  // Iron hinges (engsel besi) & handle
+  fillRect(buf, 3, 9, 2, 2, PALETTE.iron.midtone);
+  fillRect(buf, 3, 17, 2, 2, PALETTE.iron.midtone);
+  fillRect(buf, 10, 13, 2, 2, PALETTE.iron.highlight);
+  applyColoredOutline(buf, PALETTE.wood.outlineWall);
+  // Subtle contact shadow
+  fillRect(buf, 2, 22, 12, 2, PALETTE.shadow.contact, 65);
+  return bufferToTexture(buf);
+}
+
+function createChibiMbahDartoBuffer(frame = 0): PixelBuffer {
+  const buf = createBuffer(16, 24);
+  drawContactShadow(buf, 8, 22, 5, 2, 85);
+  const bob = frame === 1 ? 1 : 0;
+  fillRect(buf, 5, 20, 2, 2, PALETTE.character.boot);
+  fillRect(buf, 9, 20, 2, 2, PALETTE.character.boot);
+  // Blacksmith dark leather apron & tunic
+  fillRect(buf, 4, 13 + bob, 8, 7 - bob, PALETTE.iron.shadow);
+  fillRect(buf, 5, 14 + bob, 6, 5 - bob, PALETTE.wood.barkShadow);
+  fillRect(buf, 5, 13 + bob, 6, 1, PALETTE.wood.seam);
+  // Hammer held in hand (raises 1px on frame 1)
+  fillRect(buf, 12, 13 - bob, 1, 5, PALETTE.wood.midtone);
+  fillRect(buf, 11, 12 - bob, 3, 2, PALETTE.iron.highlight);
+  // Head + grey hair & beard
+  fillRect(buf, 4, 5 + bob, 8, 7, PALETTE.character.skinMid);
+  fillRect(buf, 5, 9 + bob, 1, 1, PALETTE.character.eye);
+  fillRect(buf, 10, 9 + bob, 1, 1, PALETTE.character.eye);
+  fillRect(buf, 4, 3 + bob, 8, 3, PALETTE.warmStone.highlight);
+  fillRect(buf, 5, 11 + bob, 6, 2, PALETTE.warmStone.midtone);
+  applyColoredOutline(buf, PALETTE.character.outline);
+  return buf;
+}
+
+function createChibiBuRiniBuffer(frame = 0): PixelBuffer {
+  const buf = createBuffer(16, 24);
+  drawContactShadow(buf, 8, 22, 5, 2, 85);
+  const bob = frame === 1 ? 1 : 0;
+  fillRect(buf, 5, 20, 2, 2, PALETTE.character.boot);
+  fillRect(buf, 9, 20, 2, 2, PALETTE.character.boot);
+  // Warm terracotta dress, cream apron & woven food basket
+  fillRect(buf, 4, 13 + bob, 8, 7 - bob, PALETTE.fabric.terracottaMid);
+  fillRect(buf, 4, 18, 8, 2, PALETTE.fabric.terracottaShadow);
+  fillRect(buf, 6, 14 + bob, 4, 5 - bob, PALETTE.fabric.midtone);
+  fillRect(buf, 11, 14 - bob, 3, 4, PALETTE.wood.midtone);
+  fillRect(buf, 11, 13 - bob, 3, 1, PALETTE.wheat.ripeLight);
+  // Head + warm terracotta headscarf
+  fillRect(buf, 4, 5 + bob, 8, 7, PALETTE.character.skinMid);
+  fillRect(buf, 5, 9 + bob, 1, 1, PALETTE.character.eye);
+  fillRect(buf, 10, 9 + bob, 1, 1, PALETTE.character.eye);
+  fillRect(buf, 3, 3 + bob, 10, 3, PALETTE.fabric.terracottaLight);
+  fillRect(buf, 3, 5 + bob, 2, 6, PALETTE.fabric.terracottaMid);
+  fillRect(buf, 11, 5 + bob, 2, 6, PALETTE.fabric.terracottaMid);
+  applyColoredOutline(buf, PALETTE.character.outline);
+  return buf;
+}
+
+function createChibiArdiBuffer(frame = 0): PixelBuffer {
+  const buf = createBuffer(16, 24);
+  drawContactShadow(buf, 8, 22, 5, 2, 85);
+  const bob = frame === 1 ? 1 : 0;
+  fillRect(buf, 5, 20, 2, 2, PALETTE.character.boot);
+  fillRect(buf, 9, 20, 2, 2, PALETTE.character.boot);
+  // Backpack peeking behind shoulders
+  fillRect(buf, 2, 12 + bob, 3, 6, PALETTE.wood.barkMid);
+  fillRect(buf, 2, 12 + bob, 3, 2, PALETTE.wood.highlight);
+  // Blue-brown wanderer cloak
+  fillRect(buf, 4, 13 + bob, 8, 7 - bob, PALETTE.fabric.slateMid);
+  fillRect(buf, 4, 18, 8, 2, PALETTE.fabric.slateShadow);
+  fillRect(buf, 5, 13 + bob, 6, 2, PALETTE.wood.midtone);
+  // Head + wide-brim wanderer hat
+  fillRect(buf, 4, 6 + bob, 8, 6, PALETTE.character.skinMid);
+  fillRect(buf, 5, 9 + bob, 1, 1, PALETTE.character.eye);
+  fillRect(buf, 10, 9 + bob, 1, 1, PALETTE.character.eye);
+  fillRect(buf, 2, 4 + bob, 12, 2, PALETTE.wood.shadow);
+  fillRect(buf, 4, 2 + bob, 8, 2, PALETTE.wood.midtone);
+  applyColoredOutline(buf, PALETTE.character.outline);
+  return buf;
+}
+
+function drawCartWheel(
+  buf: ReturnType<typeof createBuffer>,
+  cx: number,
+  cy: number,
+  frame: number
+): void {
+  drawContactShadow(buf, cx, cy + 4, 4, 1, 100);
+  fillEllipse(buf, cx, cy, 4, 4, PALETTE.wood.dark);
+  fillEllipse(buf, cx, cy, 3, 3, PALETTE.wood.midtone);
+  fillEllipse(buf, cx, cy, 2, 2, PALETTE.wood.shadow);
+  const phase = frame % 4;
+  if (phase === 0 || phase === 2) {
+    setPx(buf, cx, cy - 2, hexToRgba(PALETTE.wood.highlight));
+    setPx(buf, cx, cy + 2, hexToRgba(PALETTE.wood.highlight));
+    setPx(buf, cx - 2, cy, hexToRgba(PALETTE.wood.highlight));
+    setPx(buf, cx + 2, cy, hexToRgba(PALETTE.wood.highlight));
+    if (phase === 2) {
+      setPx(buf, cx - 1, cy - 2, hexToRgba(PALETTE.wood.plankHighlight));
+      setPx(buf, cx + 1, cy + 2, hexToRgba(PALETTE.wood.plankHighlight));
+    }
+  } else {
+    setPx(buf, cx - 1, cy - 1, hexToRgba(PALETTE.wood.highlight));
+    setPx(buf, cx + 1, cy + 1, hexToRgba(PALETTE.wood.highlight));
+    setPx(buf, cx - 1, cy + 1, hexToRgba(PALETTE.wood.highlight));
+    setPx(buf, cx + 1, cy - 1, hexToRgba(PALETTE.wood.highlight));
+  }
+  setPx(buf, cx, cy, hexToRgba(PALETTE.iron.highlight));
+}
+
+function drawDraftAnimal(
+  buf: ReturnType<typeof createBuffer>,
+  kind: 'donkey' | 'ox' | 'horse',
+  x: number,
+  y: number,
+  frame: number,
+  seated: boolean,
+  saddled = false
+): void {
+  const bodyColor =
+    kind === 'donkey'
+      ? PALETTE.warmStone.midtone
+      : kind === 'ox'
+        ? PALETTE.wood.barkMid
+        : PALETTE.wood.shadow;
+  const topColor =
+    kind === 'donkey'
+      ? PALETTE.warmStone.highlight
+      : kind === 'ox'
+        ? PALETTE.wood.midtone
+        : PALETTE.wood.midtone;
+  const darkColor =
+    kind === 'donkey'
+      ? PALETTE.warmStone.shadow
+      : kind === 'ox'
+        ? PALETTE.wood.barkShadow
+        : PALETTE.wood.barkShadow;
+
+  drawContactShadow(buf, x + 7, y + (seated ? 11 : 14), 7, 2, 95);
+
+  const phase = frame % 4;
+  if (!seated) {
+    const strideA = phase === 1 ? 1 : phase === 3 ? -1 : 0;
+    const strideB = -strideA;
+    fillRect(buf, x + 2 + strideA, y + 9, 2, 5, darkColor);
+    fillRect(buf, x + 5 + strideB, y + 9, 2, 5, bodyColor);
+    fillRect(buf, x + 9 + strideB, y + 9, 2, 5, darkColor);
+    fillRect(buf, x + 12 + strideA, y + 9, 2, 5, bodyColor);
+  } else {
+    fillRect(buf, x + 3, y + 10, 10, 2, darkColor);
+  }
+
+  // Body (3/4 top + side) with subtle 1px bob when walking or breathing
+  const bodyBob = seated ? 0 : phase % 2 === 1 ? -1 : 0;
+  const bodyY = (seated ? y + 4 : y + 2) + bodyBob;
+  fillRect(buf, x + 2, bodyY, 12, 8, bodyColor);
+  fillRect(buf, x + 2, bodyY, 12, 3, topColor);
+  fillRect(buf, x + 2, bodyY + 6, 12, 2, darkColor);
+
+  if (saddled) {
+    fillRect(buf, x + 6, bodyY, 4, 5, PALETTE.fabric.terracottaMid);
+    fillRect(buf, x + 7, bodyY + 1, 2, 3, PALETTE.fabric.midtone);
+  }
+
+  // Tail (flicks on odd frames)
+  fillRect(buf, x + 14 + (phase % 2), bodyY + 2, 2, 4, darkColor);
+
+  // Head facing left (dips 1px on seated frame 1 to eat hay/wheat!)
+  const headDip = seated && frame === 1 ? 1 : 0;
+  fillRect(buf, x - 2, bodyY - 2 + headDip, 5, 6, bodyColor);
+  fillRect(buf, x - 2, bodyY - 2 + headDip, 5, 2, topColor);
+  setPx(buf, x, bodyY + headDip, hexToRgba(PALETTE.character.eye));
+
+  if (kind === 'donkey') {
+    const earShift = seated && frame === 1 ? 1 : 0;
+    fillRect(buf, x + earShift, bodyY - 5 + headDip, 1, 3, topColor);
+    fillRect(buf, x + 2, bodyY - 5 + headDip, 1, 3, darkColor);
+  } else if (kind === 'ox') {
+    fillRect(buf, x - 2, bodyY - 4 + headDip, 2, 2, PALETTE.fabric.highlight);
+    fillRect(buf, x + 2, bodyY - 4 + headDip, 2, 2, PALETTE.fabric.highlight);
+  } else {
+    fillRect(buf, x + 2, bodyY - 3 + headDip, 2, 4, darkColor);
+  }
+}
+
+function createMerchantCart(id: MerchantId, frame: number): Texture {
+  const buf = createBuffer(48, 32);
+  drawContactShadow(buf, 31, 28, 15, 3, 95);
+
+  const bobY = frame % 2 === 1 ? -1 : 0;
+
+  // Pull harness bar & reins
+  fillRect(buf, 11, 21 + bobY, 9, 2, PALETTE.wood.dark);
+  fillRect(buf, 6, 17 + bobY, 12, 1, PALETTE.wood.seam);
+
+  // Animal on left
+  if (id === 'pak_budi') {
+    drawDraftAnimal(buf, 'donkey', 3, 15, frame, false, false);
+  } else if (id === 'mbah_darto') {
+    drawDraftAnimal(buf, 'ox', 3, 15, frame, false, false);
+  } else if (id === 'bu_rini') {
+    drawDraftAnimal(buf, 'horse', 3, 15, frame, false, false);
+  } else {
+    drawDraftAnimal(buf, 'donkey', 3, 15, frame, false, true);
+  }
+
+  // Cart wooden base (right half) with 1px bobbing
+  drawWoodPlanks(buf, 18, 17 + bobY, 26, 8);
+  fillRect(buf, 18, 23 + bobY, 26, 2, PALETTE.wood.shadow);
+
+  if (id === 'pak_budi') {
+    // Cream canvas arched cover with folded cloth ribs + swaying lantern
+    fillRect(buf, 19, 6 + bobY, 24, 12, PALETTE.fabric.midtone);
+    fillRect(buf, 20, 5 + bobY, 22, 3, PALETTE.fabric.highlight);
+    fillRect(buf, 19, 15 + bobY, 24, 3, PALETTE.fabric.shadow);
+    fillRect(buf, 25, 6 + bobY, 1, 11, PALETTE.fabric.shadow);
+    fillRect(buf, 31, 6 + bobY, 1, 11, PALETTE.fabric.shadow);
+    fillRect(buf, 37, 6 + bobY, 1, 11, PALETTE.fabric.shadow);
+    const sway = frame % 2 === 1 ? 1 : 0;
+    fillRect(buf, 17, 9 + bobY + sway, 2, 4, PALETTE.iron.shadow);
+    fillRect(buf, 17, 10 + bobY + sway, 2, 2, PALETTE.ore.spark);
+  } else if (id === 'mbah_darto') {
+    fillRect(buf, 19, 12 + bobY, 24, 6, PALETTE.wood.barkMid);
+    fillRect(buf, 21, 7 + bobY, 9, 10, PALETTE.warmStone.midtone);
+    fillRect(buf, 23, 11 + bobY, 5, 4, PALETTE.ore.bright);
+    fillRect(buf, 24, 12 + bobY, 3, 2, frame % 2 === 0 ? PALETTE.ore.spark : PALETTE.ore.highlight);
+    fillRect(buf, 33, 11 + bobY, 8, 5, PALETTE.iron.midtone);
+    fillRect(buf, 32, 10 + bobY, 10, 2, PALETTE.iron.highlight);
+  } else if (id === 'bu_rini') {
+    fillRect(buf, 19, 7 + bobY, 24, 10, PALETTE.fabric.terracottaMid);
+    fillRect(buf, 20, 6 + bobY, 22, 3, PALETTE.fabric.terracottaLight);
+    fillRect(buf, 19, 14 + bobY, 24, 3, PALETTE.fabric.terracottaShadow);
+    fillRect(buf, 22, 13 + bobY, 6, 5, PALETTE.fabric.midtone);
+    fillRect(buf, 31, 13 + bobY, 6, 5, PALETTE.wood.highlight);
+    fillRect(buf, 32, 12 + bobY, 4, 2, PALETTE.ore.spark);
+  } else {
+    fillRect(buf, 20, 10 + bobY, 10, 8, PALETTE.wood.midtone);
+    fillRect(buf, 21, 11 + bobY, 8, 2, PALETTE.wood.highlight);
+    fillRect(buf, 31, 9 + bobY, 11, 5, PALETTE.fabric.slateMid);
+    fillRect(buf, 32, 8 + bobY, 9, 2, PALETTE.fabric.highlight);
+    fillRect(buf, 32, 14 + bobY, 9, 4, PALETTE.wood.barkMid);
+    const sway = frame % 2 === 1 ? 1 : 0;
+    fillRect(buf, 43, 10 + bobY + sway, 2, 4, PALETTE.iron.shadow);
+    fillRect(buf, 43, 11 + bobY + sway, 2, 2, PALETTE.ore.spark);
+  }
+
+  // Wheels (4-phase rotation)
+  drawCartWheel(buf, 23, 25, frame);
+  drawCartWheel(buf, 39, 25, frame);
+
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createMerchantStall(id: MerchantId, frame = 0): Texture {
+  const buf = createBuffer(56, 36);
+  drawContactShadow(buf, 28, 32, 25, 4, 95);
+
+  if (id === 'pak_budi') {
+    drawWoodPlanks(buf, 6, 18, 30, 11);
+    fillRect(buf, 7, 6, 28, 13, PALETTE.fabric.midtone);
+    fillRect(buf, 8, 5, 26, 3, PALETTE.fabric.highlight);
+    fillRect(buf, 9, 9, 24, 9, PALETTE.wood.barkMid);
+    fillRect(buf, 10, 10, 4, 4, PALETTE.foliage.midtone);
+    fillRect(buf, 15, 10, 4, 4, PALETTE.fabric.terracottaMid);
+    fillRect(buf, 20, 10, 4, 4, PALETTE.fabric.slateMid);
+    fillRect(buf, 25, 10, 6, 4, PALETTE.ore.bright);
+    fillRect(buf, 11, 24, 18, 7, PALETTE.wood.midtone);
+    fillRect(buf, 11, 23, 18, 3, PALETTE.wood.highlight);
+    fillRect(buf, 14, 22, 5, 3, PALETTE.fabric.highlight);
+    fillRect(buf, 21, 22, 5, 3, PALETTE.fabric.terracottaLight);
+    // Swaying lantern
+    fillRect(buf, 5, 11 + frame, 2, 4, PALETTE.iron.shadow);
+    fillRect(buf, 5, 12 + frame, 2, 2, frame === 0 ? PALETTE.ore.spark : PALETTE.ore.highlight);
+    fillEllipse(buf, 46, 29, 6, 3, PALETTE.wheat.ripeLight);
+    drawDraftAnimal(buf, 'donkey', 39, 17, frame, true, false);
+  } else if (id === 'mbah_darto') {
+    drawWoodPlanks(buf, 5, 18, 30, 12);
+    fillRect(buf, 6, 7, 14, 14, PALETTE.warmStone.midtone);
+    fillRect(buf, 7, 6, 12, 3, PALETTE.warmStone.highlight);
+    fillRect(buf, 9, 13, 8, 6, frame === 0 ? PALETTE.ore.bright : PALETTE.ore.midtone);
+    fillRect(buf, 10, 14, 6, 4, frame === 0 ? PALETTE.ore.spark : PALETTE.ore.highlight);
+    fillRect(buf, 23, 21, 6, 7, PALETTE.wood.barkMid);
+    fillRect(buf, 21, 17, 10, 4, PALETTE.iron.midtone);
+    fillRect(buf, 20, 16, 12, 2, PALETTE.iron.highlight);
+    fillRect(buf, 31, 22, 8, 8, PALETTE.wood.midtone);
+    fillRect(buf, 32, 20, 6, 3, PALETTE.iron.highlight);
+    drawDraftAnimal(buf, 'ox', 40, 18, frame, true, false);
+  } else if (id === 'bu_rini') {
+    drawWoodPlanks(buf, 6, 18, 28, 12);
+    for (let sx = 6; sx < 34; sx += 4) {
+      const col = ((sx - 6) / 4) % 2 === 0 ? PALETTE.fabric.highlight : PALETTE.fabric.terracottaMid;
+      fillRect(buf, sx, 6, 4, 10, col);
+    }
+    fillRect(buf, 6, 15, 28, 2, PALETTE.fabric.terracottaShadow);
+    fillRect(buf, 8, 22, 24, 7, PALETTE.wood.midtone);
+    fillRect(buf, 10, 19, 6, 4, PALETTE.wood.highlight);
+    fillRect(buf, 11, 18, 4, 2, PALETTE.ore.spark);
+    fillRect(buf, 19, 19, 6, 4, PALETTE.fabric.midtone);
+    fillRect(buf, 20, 18, 4, 2, PALETTE.wheat.ripeLight);
+    fillRect(buf, 36, 23, 5, 6, PALETTE.fabric.midtone);
+    drawDraftAnimal(buf, 'horse', 40, 16, frame, true, false);
+  } else {
+    fillPolygon(
+      buf,
+      [
+        [18, 5],
+        [32, 19],
+        [4, 19],
+      ],
+      PALETTE.fabric.slateMid
+    );
+    fillPolygon(
+      buf,
+      [
+        [18, 5],
+        [24, 19],
+        [12, 19],
+      ],
+      PALETTE.fabric.slateShadow
+    );
+    fillRect(buf, 8, 21, 18, 8, PALETTE.fabric.terracottaMid);
+    fillRect(buf, 10, 23, 14, 4, PALETTE.fabric.midtone);
+    fillRect(buf, 27, 20, 8, 8, PALETTE.wood.midtone);
+    fillRect(buf, 28, 18, 6, 3, PALETTE.ore.bright);
+    fillRect(buf, 4, 15 + frame, 2, 4, PALETTE.iron.shadow);
+    fillRect(buf, 4, 16 + frame, 2, 2, frame === 0 ? PALETTE.ore.spark : PALETTE.ore.highlight);
+    drawDraftAnimal(buf, 'donkey', 39, 18, frame, true, true);
+  }
+
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createChatBubble(): Texture {
+  const buf = createBuffer(12, 13);
+  fillRect(buf, 2, 1, 8, 8, PALETTE.fabric.highlight);
+  fillRect(buf, 1, 2, 10, 6, PALETTE.fabric.highlight);
+  fillRect(buf, 2, 8, 8, 1, PALETTE.fabric.shadow);
+  fillRect(buf, 5, 9, 2, 2, PALETTE.fabric.shadow);
+  // Small warm pixel heart inside bubble
+  fillRect(buf, 4, 3, 1, 2, PALETTE.ore.midtone);
+  fillRect(buf, 7, 3, 1, 2, PALETTE.ore.midtone);
+  fillRect(buf, 5, 4, 2, 2, PALETTE.ore.midtone);
+  fillRect(buf, 5, 6, 2, 1, PALETTE.ore.midtone);
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createColdBubble(): Texture {
+  const buf = createBuffer(12, 13);
+  fillRect(buf, 2, 1, 8, 8, PALETTE.winterSnow.highlight);
+  fillRect(buf, 1, 2, 10, 6, PALETTE.winterSnow.highlight);
+  fillRect(buf, 2, 8, 8, 1, PALETTE.winterSnow.shadow);
+  fillRect(buf, 5, 9, 2, 2, PALETTE.winterSnow.shadow);
+  // Pixel snowflake icon
+  const c = PALETTE.fabric.slateMid;
+  fillRect(buf, 5, 3, 2, 4, c);
+  fillRect(buf, 4, 4, 4, 2, c);
+  fillRect(buf, 4, 3, 1, 1, PALETTE.winterSnow.outline);
+  fillRect(buf, 7, 3, 1, 1, PALETTE.winterSnow.outline);
+  fillRect(buf, 4, 6, 1, 1, PALETTE.winterSnow.outline);
+  fillRect(buf, 7, 6, 1, 1, PALETTE.winterSnow.outline);
+  applyColoredOutline(buf, PALETTE.fabric.slateShadow);
+  return bufferToTexture(buf);
+}
+
+function createIdleBubble(): Texture {
+  const buf = createBuffer(12, 13);
+  // Speech bubble body
+  fillRect(buf, 2, 1, 8, 8, PALETTE.fabric.highlight);
+  fillRect(buf, 1, 2, 10, 6, PALETTE.fabric.highlight);
+  fillRect(buf, 2, 8, 8, 1, PALETTE.fabric.shadow);
+  // Bubble tail
+  fillRect(buf, 5, 9, 2, 2, PALETTE.fabric.shadow);
+  // '?' symbol inside bubble
+  fillRect(buf, 5, 3, 2, 1, PALETTE.wood.shadow);
+  fillRect(buf, 6, 4, 1, 1, PALETTE.wood.shadow);
+  fillRect(buf, 5, 5, 1, 1, PALETTE.wood.shadow);
+  fillRect(buf, 5, 7, 1, 1, PALETTE.wood.shadow);
+
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createTaskMarker(): Texture {
+  const buf = createBuffer(16, 16);
+  // Crisp corner brackets in warm amber
+  const c = PALETTE.ore.spark;
+  // Top-left
+  fillRect(buf, 0, 0, 4, 1, c);
+  fillRect(buf, 0, 0, 1, 4, c);
+  // Top-right
+  fillRect(buf, 12, 0, 4, 1, c);
+  fillRect(buf, 15, 0, 1, 4, c);
+  // Bottom-left
+  fillRect(buf, 0, 15, 4, 1, c);
+  fillRect(buf, 0, 12, 1, 4, c);
+  // Bottom-right
+  fillRect(buf, 12, 15, 4, 1, c);
+  fillRect(buf, 15, 12, 1, 4, c);
+  return bufferToTexture(buf);
+}
+
+function createSeasonalOverlays() {
+  const snowWall = createBuffer(16, 24);
+  drawSnowCap(snowWall, 2, 2, 12, 5);
+
+  const snowDoor = createBuffer(16, 24);
+  drawSnowCap(snowDoor, 1, 2, 14, 7);
+
+  const snowCliff = createBuffer(16, 16);
+  drawSnowCap(snowCliff, 0, 0, 16, 9);
+
+  const snowOre = createBuffer(32, 32);
+  drawSnowCap(snowOre, 14, 5, 5, 3);
+  drawSnowCap(snowOre, 8, 12, 4, 7);
+  drawSnowCap(snowOre, 21, 11, 4, 11);
+
+  const snowProp = createBuffer(16, 20);
+  drawSnowCap(snowProp, 3, 3, 10, 3);
+
+  const snowSmelter = createBuffer(16, 24);
+  drawSnowCap(snowSmelter, 2, 4, 12, 6);
+
+  const snowAnvil = createBuffer(16, 20);
+  drawSnowCap(snowAnvil, 2, 6, 12, 4);
+
+  const snowWheat = createBuffer(18, 18);
+  drawSnowCap(snowWheat, 5, 5, 8, 4);
+
+  const snowCart = createBuffer(48, 32);
+  drawSnowCap(snowCart, 19, 5, 24, 5);
+
+  const snowStall = createBuffer(56, 36);
+  drawSnowCap(snowStall, 6, 5, 28, 5);
+
+  const autumnWall = createBuffer(16, 24);
+  drawAutumnLeavesOverlay(autumnWall, 2, 2, 12, 10, 11);
+
+  const autumnGround = createBuffer(16, 16);
+  drawAutumnLeavesOverlay(autumnGround, 2, 2, 12, 12, 17);
+
+  const autumnStall = createBuffer(56, 36);
+  drawAutumnLeavesOverlay(autumnStall, 6, 5, 30, 14, 23);
+
+  return {
+    snowCapWall: bufferToTexture(snowWall),
+    snowCapDoor: bufferToTexture(snowDoor),
+    snowCapCliff: bufferToTexture(snowCliff),
+    snowCapOre: bufferToTexture(snowOre),
+    snowCapProp: bufferToTexture(snowProp),
+    snowCapSmelter: bufferToTexture(snowSmelter),
+    snowCapAnvil: bufferToTexture(snowAnvil),
+    snowCapWheat: bufferToTexture(snowWheat),
+    snowCapCart: bufferToTexture(snowCart),
+    snowCapStall: bufferToTexture(snowStall),
+    autumnLeavesWall: bufferToTexture(autumnWall),
+    autumnLeavesGround: bufferToTexture(autumnGround),
+    autumnLeavesStall: bufferToTexture(autumnStall),
+  };
+}
+
+export function createColonyTextures(): ColonyTextures {
+  return {
+    grassBase: [createGrassBase(0), createGrassBase(1), createGrassBase(2)],
+    grassDetail: [createGrassDetail(0), createGrassDetail(1), createGrassDetail(2)],
+    stoneTop: createStoneTop(),
+    stoneCliffFront: createStoneCliffFront(),
+    floorWood: createWoodFloor(),
+    farmland: createFarmland(),
+    wheatVariants: [0, 1, 2, 3].map((v) => createWheatClump(v)),
+    oreDeposit: createOreDeposit(),
+    treeSmallTrunk: createTreeSmallTrunk(),
+    treeSmallCanopy: createTreeSmallCanopy(),
+    treeLargeTrunk: createTreeLargeTrunk(),
+    treeLargeCanopy: createTreeLargeCanopy(),
+    bed: createBed(),
+    bedBlanketOverlay: createBedBlanketOverlay(),
+    crate: createCrate(),
+    barrel: createBarrel(),
+    workbench: createWorkbench(),
+    torch: createTorch(),
+    flowerPot: createFlowerPot(),
+    oven: createOven(),
+    smelter: createSmelter(),
+    anvil: createAnvil(),
+    fences: Array.from({ length: 16 }, (_, mask) => createFence(mask)),
+    villagerFrames: {
+      hana: [0, 1, 2, 3].map((f) => bufferToTexture(createChibiVillagerBuffer('hana', f))),
+      budi: [0, 1, 2, 3].map((f) => bufferToTexture(createChibiVillagerBuffer('budi', f))),
+      eight: [0, 1, 2, 3].map((f) => bufferToTexture(createChibiVillagerBuffer('eight', f))),
+    },
+    villagerPortraits: {
+      hana: bufferToCroppedPortraitDataUrl(createChibiVillagerBuffer('hana', 0)),
+      budi: bufferToCroppedPortraitDataUrl(createChibiVillagerBuffer('budi', 0)),
+      eight: bufferToCroppedPortraitDataUrl(createChibiVillagerBuffer('eight', 0)),
+    },
+    merchants: {
+      pak_budi: [
+        bufferToTexture(createChibiPakBudiBuffer(0)),
+        bufferToTexture(createChibiPakBudiBuffer(1)),
+      ],
+      mbah_darto: [
+        bufferToTexture(createChibiMbahDartoBuffer(0)),
+        bufferToTexture(createChibiMbahDartoBuffer(1)),
+      ],
+      bu_rini: [
+        bufferToTexture(createChibiBuRiniBuffer(0)),
+        bufferToTexture(createChibiBuRiniBuffer(1)),
+      ],
+      ardi: [
+        bufferToTexture(createChibiArdiBuffer(0)),
+        bufferToTexture(createChibiArdiBuffer(1)),
+      ],
+    },
+    merchantPortraits: {
+      pak_budi: bufferToCroppedPortraitDataUrl(createChibiPakBudiBuffer(0)),
+      mbah_darto: bufferToCroppedPortraitDataUrl(createChibiMbahDartoBuffer(0)),
+      bu_rini: bufferToCroppedPortraitDataUrl(createChibiBuRiniBuffer(0)),
+      ardi: bufferToCroppedPortraitDataUrl(createChibiArdiBuffer(0)),
+    },
+    merchantCarts: {
+      pak_budi: [
+        createMerchantCart('pak_budi', 0),
+        createMerchantCart('pak_budi', 1),
+        createMerchantCart('pak_budi', 2),
+        createMerchantCart('pak_budi', 3),
+      ],
+      mbah_darto: [
+        createMerchantCart('mbah_darto', 0),
+        createMerchantCart('mbah_darto', 1),
+        createMerchantCart('mbah_darto', 2),
+        createMerchantCart('mbah_darto', 3),
+      ],
+      bu_rini: [
+        createMerchantCart('bu_rini', 0),
+        createMerchantCart('bu_rini', 1),
+        createMerchantCart('bu_rini', 2),
+        createMerchantCart('bu_rini', 3),
+      ],
+      ardi: [
+        createMerchantCart('ardi', 0),
+        createMerchantCart('ardi', 1),
+        createMerchantCart('ardi', 2),
+        createMerchantCart('ardi', 3),
+      ],
+    },
+    merchantStalls: {
+      pak_budi: [createMerchantStall('pak_budi', 0), createMerchantStall('pak_budi', 1)],
+      mbah_darto: [createMerchantStall('mbah_darto', 0), createMerchantStall('mbah_darto', 1)],
+      bu_rini: [createMerchantStall('bu_rini', 0), createMerchantStall('bu_rini', 1)],
+      ardi: [createMerchantStall('ardi', 0), createMerchantStall('ardi', 1)],
+    },
+    idleBubble: createIdleBubble(),
+    sleepBubble: createSleepBubble(),
+    coldBubble: createColdBubble(),
+    chatBubble: createChatBubble(),
+    taskMarker: createTaskMarker(),
+    doorWood: createDoorWood(),
+    walls: Array.from({ length: 16 }, (_, mask) => createWall(mask)),
+    seasonal: createSeasonalOverlays(),
+  };
+}

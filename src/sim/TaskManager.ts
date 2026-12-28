@@ -1,0 +1,109 @@
+import type { JobCategory, TaskItem, TaskType } from './types';
+
+const TASK_META: Record<TaskType, { category: JobCategory; workTicks: number }> = {
+  chop_tree: { category: 'gather', workTicks: 18 },
+  mine_ore: { category: 'gather', workTicks: 24 },
+  harvest_wheat: { category: 'farm', workTicks: 12 },
+  build_wall: { category: 'build', workTicks: 14 },
+  build_door: { category: 'build', workTicks: 12 },
+  build_floor: { category: 'build', workTicks: 10 },
+  build_bed: { category: 'build', workTicks: 16 },
+  build_crate: { category: 'build', workTicks: 14 },
+  build_fence: { category: 'build', workTicks: 8 },
+  build_torch: { category: 'build', workTicks: 8 },
+  build_flower_pot: { category: 'build', workTicks: 8 },
+  build_oven: { category: 'build', workTicks: 18 },
+  build_smelter: { category: 'build', workTicks: 18 },
+  build_anvil: { category: 'build', workTicks: 16 },
+  plant_wheat: { category: 'farm', workTicks: 12 },
+  cook_bread: { category: 'cook', workTicks: 14 },
+  SMELT_IRON: { category: 'build', workTicks: 20 },
+  CRAFT_TOOL: { category: 'build', workTicks: 22 },
+  deconstruct: { category: 'build', workTicks: 12 },
+  remove_floor: { category: 'build', workTicks: 10 },
+};
+
+export class TaskManager {
+  private readonly tasks = new Map<string, TaskItem>();
+  private nextId = 1;
+
+  public enqueueTask(type: TaskType, targetX: number, targetY: number): TaskItem | null {
+    for (const existing of this.tasks.values()) {
+      if (existing.targetX === targetX && existing.targetY === targetY) {
+        return null;
+      }
+    }
+    const meta = TASK_META[type];
+    const id = `task_${this.nextId++}`;
+    const item: TaskItem = {
+      id,
+      type,
+      category: meta.category,
+      targetX,
+      targetY,
+      workTicksRequired: meta.workTicks,
+      progressTicks: 0,
+      assignedTo: null,
+    };
+    this.tasks.set(id, item);
+    return item;
+  }
+
+  public cancelAtTile(targetX: number, targetY: number): TaskItem | null {
+    for (const [id, task] of this.tasks.entries()) {
+      if (task.targetX === targetX && task.targetY === targetY) {
+        this.tasks.delete(id);
+        return task;
+      }
+    }
+    return null;
+  }
+
+  public claimNearestTask(
+    villagerId: string,
+    priorities: Record<JobCategory, boolean>,
+    vx: number,
+    vy: number
+  ): TaskItem | null {
+    let best: TaskItem | null = null;
+    let bestDist = Infinity;
+
+    for (const task of this.tasks.values()) {
+      if (task.assignedTo !== null) continue;
+      if (!priorities[task.category]) continue;
+      const dist = Math.hypot(task.targetX + 0.5 - vx, task.targetY + 0.5 - vy);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = task;
+      }
+    }
+
+    if (best) {
+      best.assignedTo = villagerId;
+    }
+    return best;
+  }
+
+  public getTask(taskId: string): TaskItem | null {
+    return this.tasks.get(taskId) ?? null;
+  }
+
+  public releaseTask(taskId: string): void {
+    const task = this.tasks.get(taskId);
+    if (task) {
+      task.assignedTo = null;
+    }
+  }
+
+  public removeTask(taskId: string): void {
+    this.tasks.delete(taskId);
+  }
+
+  public getAllTasks(): readonly TaskItem[] {
+    return Array.from(this.tasks.values());
+  }
+
+  public getCount(): number {
+    return this.tasks.size;
+  }
+}

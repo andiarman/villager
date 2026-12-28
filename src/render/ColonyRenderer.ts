@@ -1,0 +1,1598 @@
+import { Application, Container, Graphics, Sprite, Text, Texture, TextureStyle } from 'pixi.js';
+import type { SimulationEngine } from '../sim/SimulationEngine';
+import { GRID_HEIGHT, GRID_WIDTH, TILE_SIZE } from '../sim/types';
+import type {
+  BedHoverInfo,
+  MerchantId,
+  RoomInfo,
+  SeasonType,
+  SimSnapshot,
+  TileCell,
+  ToolMode,
+  VillagerVariant,
+  WeatherType,
+} from '../sim/types';
+import { CameraController } from './CameraController';
+import { lerpRgbColor, SEASON_PALETTES } from './palette';
+import { createColonyTextures, type ColonyTextures } from './PixelArtFactory';
+
+interface OccludableTarget {
+  sprite: Sprite;
+  baseTileX: number;
+  baseTileY: number;
+  radiusX: number;
+  backRangeY: number;
+  hiddenAlpha: number;
+  isOccluder: boolean;
+}
+
+interface LightSource {
+  x: number;
+  y: number;
+  radius: number;
+  phase: number;
+}
+
+interface WorkParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  lifeMs: number;
+  maxLifeMs: number;
+  color: number;
+}
+
+interface WeatherParticle {
+  active: boolean;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  w: number;
+  h: number;
+  color: number;
+  alpha: number;
+}
+
+const WEATHER_POOL_SIZE = 120;
+
+interface VillagerVisual {
+  variant: VillagerVariant;
+  sprite: Sprite;
+  label: Text;
+  idleBubble: Sprite;
+  sleepBubble: Sprite;
+  coldBubble: Sprite;
+  chatBubble: Sprite;
+  animAccumMs: number;
+  frameIndex: number;
+}
+
+function tileHash(x: number, y: number): number {
+  const h = (x * 73856093) ^ (y * 19349663) ^ 0x9e3779b9;
+  return Math.abs(h) % 100;
+}
+
+function clusterNoise(x: number, y: number): number {
+  const n = Math.sin(x * 0.34 + y * 0.22) + Math.cos(x * 0.21 - y * 0.39);
+  return (n + 2) / 4;
+}
+
+export class ColonyRenderer {
+  private readonly engine: SimulationEngine;
+  private readonly hostElement: HTMLElement;
+  private app: Application | null = null;
+  private camera: CameraController | null = null;
+
+  private readonly worldContainer = new Container();
+  private readonly terrainLayer = new Container();
+  private readonly cliffBevelGraphics = new Graphics();
+  private readonly floorLayer = new Container();
+  private readonly farmlandEdgeGraphics = new Graphics();
+  private readonly ySortedLayer = new Container();
+  private readonly winterSnowOverlay = new Graphics();
+  private readonly seasonalSnowLayer = new Container();
+  private readonly seasonalAutumnLayer = new Container();
+  private readonly torchMeltGraphics = new Graphics();
+  private readonly lightmapCanvas: HTMLCanvasElement;
+  private readonly lightmapCtx: CanvasRenderingContext2D | null;
+  private readonly lightmapTexture: Texture;
+  private readonly lightmapSprite: Sprite;
+  private readonly warmGlowCanvas: HTMLCanvasElement;
+  private readonly warmGlowCtx: CanvasRenderingContext2D | null;
+  private readonly warmGlowTexture: Texture;
+  private readonly warmGlowSprite: Sprite;
+  private readonly gridOverlayGraphics = new Graphics();
+  private readonly uiOverlayLayer = new Container();
+  private readonly taskOverlayContainer = new Container();
+  private readonly taskProgressGraphics = new Graphics();
+  private readonly particleGraphics = new Graphics();
+  private readonly weatherParticleGraphics = new Graphics();
+  private readonly ghostContainer = new Container();
+  private readonly ghostHighlight = new Graphics();
+  private ghostSprite: Sprite | null = null;
+
+  private readonly occludables: OccludableTarget[] = [];
+  private readonly treeCanopies: Sprite[] = [];
+  private readonly grassSprites: Sprite[] = [];
+  private readonly farmlandSprites: Sprite[] = [];
+  private readonly wheatSprites: Sprite[] = [];
+  private readonly outdoorTorchPositions: { x: number; y: number }[] = [];
+  private readonly lightSources: LightSource[] = [];
+  private readonly particles: WorkParticle[] = [];
+  private readonly weatherPool: WeatherParticle[] = Array.from({ length: WEATHER_POOL_SIZE }, () => ({
+    active: false,
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    w: 2,
+    h: 2,
+    color: 0xe3ebf2,
+    alpha: 0.7,
+  }));
+  private particleSpawnAccumMs = 0;
+  private emberSpawnAccumMs = 0;
+  private breathSpawnAccumMs = 0;
+  private weatherSpawnAccumMs = 0;
+  private elapsedRenderMs = 0;
+  private readonly villagerVisuals = new Map<string, VillagerVisual>();
+  private merchantVehicleSprite: Sprite | null = null;
+  private merchantSnowSprite: Sprite | null = null;
+  private merchantAutumnSprite: Sprite | null = null;
+  private merchantSprite: Sprite | null = null;
+  private merchantLabel: Text | null = null;
+  private lastMerchantId: MerchantId | null = null;
+  private merchantAnimAccumMs = 0;
+  private merchantCartFrame = 0;
+  private merchantIdleFrame = 0;
+  private merchantDustAccumMs = 0;
+  private merchantDynamicLight: LightSource | null = null;
+  private lastGridRevision = -1;
+
+  private proximityHideEnabled = true;
+  private toolMode: ToolMode = 'none';
+  private hoveredTile: { x: number; y: number } | null = null;
+  private isPaintingTool = false;
+  private textures: ColonyTextures | null = null;
+
+  private pointerDownPos: { x: number; y: number } | null = null;
+  private onHoverRoomChange: ((room: RoomInfo | null) => void) | null = null;
+  private onHoverBedChange: ((bed: BedHoverInfo | null) => void) | null = null;
+  private onPortraitsReady:
+    | ((
+        merchants: Record<MerchantId, string>,
+        villagers: Record<VillagerVariant, string>
+      ) => void)
+    | null = null;
+  private lastHoveredRoomId: string | null = null;
+  private lastHoveredBedKey: string | null = null;
+  private readonly onPointerDownBound: (e: PointerEvent) => void;
+  private readonly onPointerMoveBound: (e: PointerEvent) => void;
+  private readonly onPointerUpBound: (e: PointerEvent) => void;
+  private readonly onContextMenuBound: (e: MouseEvent) => void;
+  private isDestroyed = false;
+
+  constructor(engine: SimulationEngine, hostElement: HTMLElement) {
+    this.engine = engine;
+    this.hostElement = hostElement;
+    this.ySortedLayer.sortableChildren = true;
+
+    this.onPointerDownBound = this.onCanvasPointerDown.bind(this);
+    this.onPointerMoveBound = this.onCanvasPointerMove.bind(this);
+    this.onPointerUpBound = this.onCanvasPointerUp.bind(this);
+    this.onContextMenuBound = (e: MouseEvent) => e.preventDefault();
+
+    const lmW = (GRID_WIDTH * TILE_SIZE) / 2;
+    const lmH = (GRID_HEIGHT * TILE_SIZE) / 2;
+
+    this.lightmapCanvas = document.createElement('canvas');
+    this.lightmapCanvas.width = lmW;
+    this.lightmapCanvas.height = lmH;
+    this.lightmapCtx = this.lightmapCanvas.getContext('2d');
+    this.lightmapTexture = Texture.from(this.lightmapCanvas);
+    this.lightmapSprite = new Sprite(this.lightmapTexture);
+    this.lightmapSprite.scale.set(2);
+    this.lightmapSprite.blendMode = 'multiply';
+    this.lightmapSprite.visible = false;
+
+    this.warmGlowCanvas = document.createElement('canvas');
+    this.warmGlowCanvas.width = lmW;
+    this.warmGlowCanvas.height = lmH;
+    this.warmGlowCtx = this.warmGlowCanvas.getContext('2d');
+    this.warmGlowTexture = Texture.from(this.warmGlowCanvas);
+    this.warmGlowSprite = new Sprite(this.warmGlowTexture);
+    this.warmGlowSprite.scale.set(2);
+    this.warmGlowSprite.blendMode = 'add';
+    this.warmGlowSprite.alpha = 0.16;
+    this.warmGlowSprite.visible = false;
+  }
+
+  public async init(initialGridVisible: boolean, initialProximityHide: boolean): Promise<void> {
+    TextureStyle.defaultOptions.scaleMode = 'nearest';
+    this.proximityHideEnabled = initialProximityHide;
+
+    const app = new Application();
+    await app.init({
+      resizeTo: this.hostElement,
+      backgroundColor: 0x1b2632,
+      antialias: false,
+      roundPixels: true,
+      resolution: window.devicePixelRatio || 1,
+      autoDensity: true,
+    });
+
+    if (this.isDestroyed) {
+      app.destroy(true, { children: true });
+      return;
+    }
+
+    this.app = app;
+    app.canvas.style.imageRendering = 'pixelated';
+    app.canvas.style.cursor = 'grab';
+    this.hostElement.appendChild(app.canvas);
+
+    this.textures = createColonyTextures();
+    this.onPortraitsReady?.(this.textures.merchantPortraits, this.textures.villagerPortraits);
+
+    this.ghostContainer.addChild(this.ghostHighlight);
+    this.uiOverlayLayer.addChild(
+      this.taskOverlayContainer,
+      this.taskProgressGraphics,
+      this.ghostContainer
+    );
+    this.worldContainer.addChild(
+      this.terrainLayer,
+      this.cliffBevelGraphics,
+      this.winterSnowOverlay,
+      this.torchMeltGraphics,
+      this.floorLayer,
+      this.farmlandEdgeGraphics,
+      this.ySortedLayer,
+      this.seasonalAutumnLayer,
+      this.seasonalSnowLayer,
+      this.particleGraphics,
+      this.weatherParticleGraphics,
+      this.lightmapSprite,
+      this.warmGlowSprite,
+      this.gridOverlayGraphics,
+      this.uiOverlayLayer
+    );
+    app.stage.addChild(this.worldContainer);
+
+    this.buildTerrainSprites();
+    this.rebuildFloorAndObjects();
+    this.syncVillagerEntities();
+    this.buildMerchantNpc();
+    this.drawGridOverlay();
+    this.gridOverlayGraphics.visible = initialGridVisible;
+
+    this.camera = new CameraController(this.worldContainer, app.canvas);
+    this.camera.centerOnTile(28, 31, this.hostElement.clientWidth, this.hostElement.clientHeight);
+
+    app.canvas.addEventListener('pointerdown', this.onPointerDownBound);
+    app.canvas.addEventListener('pointermove', this.onPointerMoveBound);
+    window.addEventListener('pointerup', this.onPointerUpBound);
+    app.canvas.addEventListener('contextmenu', this.onContextMenuBound);
+
+    app.ticker.add((ticker) => {
+      this.engine.step(ticker.deltaMS);
+      const snap = this.engine.getSnapshot();
+      if (snap.gridRevision !== this.lastGridRevision) {
+        this.lastGridRevision = snap.gridRevision;
+        this.rebuildFloorAndObjects();
+      }
+      this.elapsedRenderMs += ticker.deltaMS;
+      this.syncVillagerEntities();
+      this.syncVillagersAndOcclusion(ticker.deltaMS, snap.tick);
+      this.syncMerchantNpc(snap, ticker.deltaMS);
+      this.syncTaskOverlays();
+      this.syncGhostPreview();
+      this.updateParticles(ticker.deltaMS, snap.isNight, snap.season);
+      this.updateSeasonalVisuals(snap.season, snap.nextSeason, snap.seasonTransition);
+      this.updateWeatherParticles(ticker.deltaMS, snap.season, snap.weather, snap.isNight);
+      this.updateDayNightLighting(snap.timeOfDay, snap.weather);
+    });
+  }
+
+  private screenToTile(clientX: number, clientY: number): { x: number; y: number } | null {
+    if (!this.app) return null;
+    const rect = this.app.canvas.getBoundingClientRect();
+    const screenX = clientX - rect.left;
+    const screenY = clientY - rect.top;
+    const worldX = (screenX - this.worldContainer.position.x) / this.worldContainer.scale.x;
+    const worldY = (screenY - this.worldContainer.position.y) / this.worldContainer.scale.y;
+    const tx = Math.floor(worldX / TILE_SIZE);
+    const ty = Math.floor(worldY / TILE_SIZE);
+    if (!this.engine.grid.inBounds(tx, ty)) return null;
+    return { x: tx, y: ty };
+  }
+
+  private onCanvasPointerDown(e: PointerEvent): void {
+    if (e.button !== 0) return;
+    this.pointerDownPos = { x: e.clientX, y: e.clientY };
+
+    if (this.toolMode !== 'none') {
+      this.isPaintingTool = true;
+      const tile = this.screenToTile(e.clientX, e.clientY);
+      if (tile) {
+        this.hoveredTile = tile;
+        this.engine.applyToolAtTile(this.toolMode, tile.x, tile.y);
+      }
+    }
+  }
+
+  public setHoverRoomListener(cb: ((room: RoomInfo | null) => void) | null): void {
+    this.onHoverRoomChange = cb;
+  }
+
+  public setHoverBedListener(cb: ((bed: BedHoverInfo | null) => void) | null): void {
+    this.onHoverBedChange = cb;
+  }
+
+  public setPortraitsReadyListener(
+    cb:
+      | ((
+          merchants: Record<MerchantId, string>,
+          villagers: Record<VillagerVariant, string>
+        ) => void)
+      | null
+  ): void {
+    this.onPortraitsReady = cb;
+    if (cb && this.textures) {
+      cb(this.textures.merchantPortraits, this.textures.villagerPortraits);
+    }
+  }
+
+  private onCanvasPointerMove(e: PointerEvent): void {
+    const tile = this.screenToTile(e.clientX, e.clientY);
+    this.hoveredTile = tile;
+    if (this.onHoverRoomChange) {
+      const room = tile
+        ? this.engine.roomSystem.getRoomAtTile(tile.x, tile.y, this.engine.grid.width)
+        : null;
+      const roomId = room ? room.id : null;
+      if (roomId !== this.lastHoveredRoomId) {
+        this.lastHoveredRoomId = roomId;
+        this.onHoverRoomChange(room);
+      }
+    }
+    if (this.onHoverBedChange) {
+      const bed = tile ? this.engine.getBedHoverInfo(tile.x, tile.y) : null;
+      const bedKey = bed ? `${bed.x},${bed.y}:${bed.ownerId ?? ''}` : null;
+      if (bedKey !== this.lastHoveredBedKey) {
+        this.lastHoveredBedKey = bedKey;
+        this.onHoverBedChange(bed);
+      }
+    }
+    if (this.isPaintingTool && this.toolMode !== 'none' && tile) {
+      this.engine.applyToolAtTile(this.toolMode, tile.x, tile.y);
+    }
+  }
+
+  private onCanvasPointerUp(e: PointerEvent): void {
+    this.isPaintingTool = false;
+    if (e.button !== 0 || !this.pointerDownPos) return;
+    const dist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
+    this.pointerDownPos = null;
+
+    if (this.toolMode === 'none' && dist <= 5) {
+      const tile = this.screenToTile(e.clientX, e.clientY);
+      if (tile) {
+        this.engine.queueGatherAtTile(tile.x, tile.y);
+      }
+    }
+  }
+
+  public setGridVisible(visible: boolean): void {
+    this.gridOverlayGraphics.visible = visible;
+  }
+
+  public setProximityHideEnabled(enabled: boolean): void {
+    this.proximityHideEnabled = enabled;
+  }
+
+  public setToolMode(mode: ToolMode): void {
+    this.toolMode = mode;
+    this.camera?.setLeftDragPanEnabled(mode === 'none');
+    if (mode === 'none') {
+      this.ghostContainer.visible = false;
+    }
+  }
+
+  public captureVillagePhoto(): string | null {
+    if (!this.app) return null;
+    const prevUiVisible = this.uiOverlayLayer.visible;
+    const prevGridVisible = this.gridOverlayGraphics.visible;
+    try {
+      this.uiOverlayLayer.visible = false;
+      this.gridOverlayGraphics.visible = false;
+      const canvas = this.app.renderer.extract.canvas(this.app.stage);
+      if ('toDataURL' in canvas && typeof canvas.toDataURL === 'function') {
+        return canvas.toDataURL('image/png');
+      }
+      return null;
+    } finally {
+      this.uiOverlayLayer.visible = prevUiVisible;
+      this.gridOverlayGraphics.visible = prevGridVisible;
+    }
+  }
+
+  public captureTimelapseFrame(): string | null {
+    if (!this.app) return null;
+    const prevUiVisible = this.uiOverlayLayer.visible;
+    const prevGridVisible = this.gridOverlayGraphics.visible;
+    try {
+      this.uiOverlayLayer.visible = false;
+      this.gridOverlayGraphics.visible = false;
+      const extracted = this.app.renderer.extract.canvas(this.app.stage);
+      const out = document.createElement('canvas');
+      out.width = 480;
+      out.height = 480;
+      const ctx = out.getContext('2d');
+      if (!ctx) return null;
+      ctx.imageSmoothingEnabled = false;
+      const srcW = extracted.width || 480;
+      const srcH = extracted.height || 480;
+      const size = Math.min(srcW, srcH);
+      const sx = Math.max(0, Math.floor((srcW - size) / 2));
+      const sy = Math.max(0, Math.floor((srcH - size) / 2));
+      ctx.drawImage(extracted as CanvasImageSource, sx, sy, size, size, 0, 0, 480, 480);
+      return out.toDataURL('image/webp', 0.75);
+    } finally {
+      this.uiOverlayLayer.visible = prevUiVisible;
+      this.gridOverlayGraphics.visible = prevGridVisible;
+    }
+  }
+
+  public getCameraFocus(): { tileX: number; tileY: number; zoom: number } {
+    const zoom = this.worldContainer.scale.x || 1;
+    const centerScreenX = this.hostElement.clientWidth / 2;
+    const centerScreenY = this.hostElement.clientHeight / 2;
+    const worldX = (centerScreenX - this.worldContainer.position.x) / zoom;
+    const worldY = (centerScreenY - this.worldContainer.position.y) / zoom;
+    return {
+      tileX: worldX / TILE_SIZE,
+      tileY: worldY / TILE_SIZE,
+      zoom,
+    };
+  }
+
+  private updateParticles(deltaMS: number, isNight: boolean, season: SeasonType): void {
+    const isSimRunning = this.engine.getSpeed() > 0;
+    if (isSimRunning) {
+      this.particleSpawnAccumMs += deltaMS * this.engine.getSpeed();
+      if (this.particleSpawnAccumMs >= 160) {
+        this.particleSpawnAccumMs = 0;
+        for (const v of this.engine.world.entities) {
+          if (v.taskState !== 'WORKING' || !v.currentTaskId) continue;
+          const task = this.engine.taskManager.getTask(v.currentTaskId);
+          if (!task) continue;
+          const color =
+            task.type === 'chop_tree'
+              ? 0x93bd53
+              : task.type === 'mine_ore'
+                ? 0xffd56b
+                : task.type === 'harvest_wheat'
+                  ? 0xf7d360
+                  : 0xdba05e;
+          this.particles.push({
+            x: v.position.x * TILE_SIZE + (Math.random() - 0.5) * 6,
+            y: v.position.y * TILE_SIZE - 8,
+            vx: (Math.random() - 0.5) * 0.025,
+            vy: -0.02 - Math.random() * 0.02,
+            lifeMs: 0,
+            maxLifeMs: 420,
+            color,
+          });
+        }
+      }
+
+      if (season === 'WINTER') {
+        this.breathSpawnAccumMs += deltaMS;
+        if (this.breathSpawnAccumMs >= 650) {
+          this.breathSpawnAccumMs = 0;
+          for (const v of this.engine.world.entities) {
+            const tile = this.engine.grid.getTile(Math.floor(v.position.x), Math.floor(v.position.y));
+            if (tile?.structure === 'floor_wood') continue;
+            this.particles.push({
+              x: v.position.x * TILE_SIZE + 1,
+              y: v.position.y * TILE_SIZE - 13,
+              vx: 0.006,
+              vy: -0.012,
+              lifeMs: 0,
+              maxLifeMs: 550,
+              color: 0xe3ebf2,
+            });
+          }
+        }
+      }
+
+      if (isNight) {
+        this.emberSpawnAccumMs += deltaMS;
+        if (this.emberSpawnAccumMs >= 320) {
+          this.emberSpawnAccumMs = 0;
+          const lights = this.merchantDynamicLight
+      ? [...this.lightSources, this.merchantDynamicLight]
+      : this.lightSources;
+
+    for (const light of lights) {
+            if (Math.random() < 0.65) {
+              this.particles.push({
+                x: light.x + (Math.random() - 0.5) * 4,
+                y: light.y,
+                vx: (Math.random() - 0.5) * 0.008,
+                vy: -0.015 - Math.random() * 0.01,
+                lifeMs: 0,
+                maxLifeMs: 650,
+                color: Math.random() < 0.5 ? 0xffb84d : 0xffd56b,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    this.particleGraphics.clear();
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.lifeMs += deltaMS;
+      if (p.lifeMs >= p.maxLifeMs) {
+        this.particles.splice(i, 1);
+        continue;
+      }
+      p.x += p.vx * deltaMS;
+      p.y += p.vy * deltaMS;
+      const alpha = 1 - p.lifeMs / p.maxLifeMs;
+      this.particleGraphics
+        .rect(Math.round(p.x), Math.round(p.y), 2, 2)
+        .fill({ color: p.color, alpha });
+    }
+  }
+
+  private updateSeasonalVisuals(
+    season: SeasonType,
+    nextSeason: SeasonType,
+    blend: number
+  ): void {
+    const cur = SEASON_PALETTES[season];
+    const nxt = SEASON_PALETTES[nextSeason];
+    const grassTint = blend > 0 ? lerpRgbColor(cur.grassTint, nxt.grassTint, blend) : cur.grassTint;
+    const canopyTint = blend > 0 ? lerpRgbColor(cur.canopyTint, nxt.canopyTint, blend) : cur.canopyTint;
+    const farmlandTint =
+      blend > 0 ? lerpRgbColor(cur.farmlandTint, nxt.farmlandTint, blend) : cur.farmlandTint;
+    const wheatTint = blend > 0 ? lerpRgbColor(cur.wheatTint, nxt.wheatTint, blend) : cur.wheatTint;
+    const snowAlpha = cur.snowAlpha + (nxt.snowAlpha - cur.snowAlpha) * blend;
+    const autumnAlpha = cur.autumnAlpha + (nxt.autumnAlpha - cur.autumnAlpha) * blend;
+
+    for (const gs of this.grassSprites) gs.tint = grassTint;
+    this.cliffBevelGraphics.tint = grassTint;
+    for (const c of this.treeCanopies) c.tint = canopyTint;
+    for (const f of this.farmlandSprites) f.tint = farmlandTint;
+    for (const w of this.wheatSprites) w.tint = wheatTint;
+
+    this.seasonalSnowLayer.alpha = snowAlpha;
+    this.seasonalAutumnLayer.alpha = autumnAlpha;
+    this.torchMeltGraphics.alpha = snowAlpha;
+
+    this.winterSnowOverlay.clear();
+    if (snowAlpha > 0.05) {
+      const a = Math.min(0.85, snowAlpha * 0.9);
+      for (const tile of this.engine.grid.getAllTiles()) {
+        if (tile.structure !== 'none') continue;
+        const h = tileHash(tile.x, tile.y);
+        if (tile.terrain === 'stone' && h < 30) {
+          this.winterSnowOverlay
+            .rect(tile.x * TILE_SIZE + (h % 12), tile.y * TILE_SIZE + ((h >> 2) % 12), 2, 1)
+            .fill({ color: 0xe3ebf2, alpha: a });
+        } else if (tile.terrain === 'grass' && h < 22) {
+          this.winterSnowOverlay
+            .rect(tile.x * TILE_SIZE + (h % 13), tile.y * TILE_SIZE + ((h >> 1) % 13), 2, 2)
+            .fill({ color: 0xe3ebf2, alpha: a });
+        }
+      }
+    }
+  }
+
+  private updateWeatherParticles(
+    deltaMS: number,
+    season: SeasonType,
+    weather: WeatherType,
+    isNight: boolean
+  ): void {
+    const isRunning = this.engine.getSpeed() > 0;
+    const mapW = GRID_WIDTH * TILE_SIZE;
+    const mapH = GRID_HEIGHT * TILE_SIZE;
+
+    if (isRunning) {
+      this.weatherSpawnAccumMs += deltaMS * this.engine.getSpeed();
+      const spawnInterval =
+        weather === 'HEAVY_STORM' || weather === 'BLIZZARD'
+          ? 18
+          : weather === 'LIGHT_RAIN' || weather === 'LIGHT_SNOW' || weather === 'GALE'
+            ? 35
+            : 130;
+
+      if (this.weatherSpawnAccumMs >= spawnInterval) {
+        this.weatherSpawnAccumMs = 0;
+        const slot = this.weatherPool.find((p) => !p.active);
+        if (slot) {
+          slot.active = true;
+          slot.x = Math.random() * mapW;
+          slot.y = Math.random() * mapH * 0.85;
+
+          if (weather === 'LIGHT_RAIN' || weather === 'HEAVY_STORM') {
+            slot.vx = weather === 'HEAVY_STORM' ? -0.14 : -0.06;
+            slot.vy = weather === 'HEAVY_STORM' ? 0.34 : 0.22;
+            slot.w = 1;
+            slot.h = weather === 'HEAVY_STORM' ? 5 : 4;
+            slot.color = 0xa9cbe0;
+            slot.alpha = weather === 'HEAVY_STORM' ? 0.72 : 0.52;
+          } else if (weather === 'LIGHT_SNOW' || weather === 'BLIZZARD' || season === 'WINTER') {
+            slot.vx = weather === 'BLIZZARD' ? -0.16 : -0.02 + Math.random() * 0.04;
+            slot.vy = weather === 'BLIZZARD' ? 0.14 : 0.045;
+            slot.w = 2;
+            slot.h = 2;
+            slot.color = 0xe3ebf2;
+            slot.alpha = 0.8;
+          } else if (isNight && (season === 'SPRING' || season === 'SUMMER')) {
+            // Fireflies at night
+            slot.vx = (Math.random() - 0.5) * 0.02;
+            slot.vy = (Math.random() - 0.5) * 0.02;
+            slot.w = 2;
+            slot.h = 2;
+            slot.color = 0xffeb75;
+            slot.alpha = 0.85;
+          } else {
+            // Spring blossom petals / Autumn falling leaves
+            slot.vx = weather === 'GALE' ? -0.12 : -0.015 + Math.random() * 0.03;
+            slot.vy = weather === 'GALE' ? 0.07 : 0.025;
+            slot.w = 2;
+            slot.h = 2;
+            slot.color = SEASON_PALETTES[season].petalColor;
+            slot.alpha = 0.75;
+          }
+        }
+      }
+    }
+
+    this.weatherParticleGraphics.clear();
+    for (const p of this.weatherPool) {
+      if (!p.active) continue;
+      if (isRunning) {
+        p.x += p.vx * deltaMS;
+        p.y += p.vy * deltaMS;
+      }
+      if (p.x < 0 || p.x > mapW || p.y < 0 || p.y > mapH) {
+        p.active = false;
+        continue;
+      }
+      this.weatherParticleGraphics
+        .rect(Math.round(p.x), Math.round(p.y), p.w, p.h)
+        .fill({ color: p.color, alpha: p.alpha });
+    }
+  }
+
+  private updateDayNightLighting(timeOfDay: number, weather: WeatherType): void {
+    const d = this.engine.seasonSystem.getDaylightRange();
+    let darkness = 0;
+    if (timeOfDay >= d.duskStart && timeOfDay < d.nightStart) {
+      const t = (timeOfDay - d.duskStart) / (d.nightStart - d.duskStart);
+      darkness = t * 0.78;
+    } else if (timeOfDay >= d.nightStart || timeOfDay < d.dawnStart) {
+      darkness = 0.78;
+    } else if (timeOfDay >= d.dawnStart && timeOfDay < d.dayStart) {
+      const t = 1 - (timeOfDay - d.dawnStart) / (d.dayStart - d.dawnStart);
+      darkness = t * 0.78;
+    }
+
+    if (weather === 'HEAVY_STORM' || weather === 'BLIZZARD') {
+      darkness = Math.max(darkness, 0.35);
+    }
+
+    if (darkness <= 0.01 || !this.lightmapCtx || !this.warmGlowCtx) {
+      this.lightmapSprite.visible = false;
+      this.warmGlowSprite.visible = false;
+      return;
+    }
+
+    this.lightmapSprite.visible = true;
+    this.warmGlowSprite.visible = true;
+
+    const w = this.lightmapCanvas.width;
+    const h = this.lightmapCanvas.height;
+    const ctx = this.lightmapCtx;
+
+    // 1. Fill Darkness Lightmap with cool midnight indigo (#18203d)
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = `rgba(24, 32, 61, ${darkness.toFixed(3)})`;
+    ctx.fillRect(0, 0, w, h);
+
+    // 2. Punch soft radial gradients out of lightmap using destination-out
+    ctx.globalCompositeOperation = 'destination-out';
+    const glowCtx = this.warmGlowCtx;
+    glowCtx.clearRect(0, 0, w, h);
+
+    const lights = this.merchantDynamicLight
+      ? [...this.lightSources, this.merchantDynamicLight]
+      : this.lightSources;
+
+    for (const light of lights) {
+      const flicker =
+        1 +
+        Math.sin(this.elapsedRenderMs * 0.008 + light.phase) * 0.035 +
+        Math.sin(this.elapsedRenderMs * 0.023 + light.phase * 2.1) * 0.015;
+      const lx = light.x / 2;
+      const ly = light.y / 2;
+      const r = (light.radius / 2) * flicker;
+
+      const punch = ctx.createRadialGradient(lx, ly, 0, lx, ly, r);
+      punch.addColorStop(0, 'rgba(0, 0, 0, 1)');
+      punch.addColorStop(0.45, 'rgba(0, 0, 0, 0.75)');
+      punch.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = punch;
+      ctx.beginPath();
+      ctx.arc(lx, ly, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 3. Soft warm amber glow layer (blendMode: 'add', low alpha 0.14-0.18)
+      const glowR = r * 0.95;
+      const glow = glowCtx.createRadialGradient(lx, ly, 0, lx, ly, glowR);
+      glow.addColorStop(0, 'rgba(255, 158, 61, 0.95)');
+      glow.addColorStop(0.5, 'rgba(255, 158, 61, 0.35)');
+      glow.addColorStop(1, 'rgba(255, 158, 61, 0)');
+      glowCtx.fillStyle = glow;
+      glowCtx.beginPath();
+      glowCtx.arc(lx, ly, glowR, 0, Math.PI * 2);
+      glowCtx.fill();
+    }
+
+    this.warmGlowSprite.alpha = Math.min(0.18, (darkness / 0.78) * 0.16);
+    this.lightmapTexture.source.update();
+    this.warmGlowTexture.source.update();
+  }
+
+  private buildTerrainSprites(): void {
+    if (!this.textures) return;
+    this.terrainLayer.removeChildren();
+    this.cliffBevelGraphics.clear();
+    this.grassSprites.length = 0;
+    for (const tile of this.engine.grid.getAllTiles()) {
+      this.addTerrainSprite(tile);
+    }
+  }
+
+  private rebuildFloorAndObjects(): void {
+    if (!this.textures) return;
+
+    this.floorLayer.removeChildren();
+    this.farmlandEdgeGraphics.clear();
+    this.seasonalSnowLayer.removeChildren();
+    this.seasonalAutumnLayer.removeChildren();
+    this.torchMeltGraphics.clear();
+    this.farmlandSprites.length = 0;
+    this.wheatSprites.length = 0;
+    this.outdoorTorchPositions.length = 0;
+
+    const keepSprites = new Set<Sprite>(
+      Array.from(this.villagerVisuals.values()).map((v) => v.sprite)
+    );
+    if (this.merchantVehicleSprite) keepSprites.add(this.merchantVehicleSprite);
+    if (this.merchantSnowSprite) keepSprites.add(this.merchantSnowSprite);
+    if (this.merchantAutumnSprite) keepSprites.add(this.merchantAutumnSprite);
+    if (this.merchantSprite) keepSprites.add(this.merchantSprite);
+    for (let i = this.ySortedLayer.children.length - 1; i >= 0; i--) {
+      const child = this.ySortedLayer.children[i];
+      if (!keepSprites.has(child as Sprite)) {
+        this.ySortedLayer.removeChildAt(i);
+      }
+    }
+    this.occludables.length = 0;
+    this.treeCanopies.length = 0;
+    this.lightSources.length = 0;
+
+    for (const tile of this.engine.grid.getAllTiles()) {
+      this.addFloorSprite(tile);
+      this.addYSortedObjects(tile);
+      this.addSeasonalTileOverlays(tile);
+    }
+
+    for (const t of this.outdoorTorchPositions) {
+      this.torchMeltGraphics.circle(t.x, t.y, 18).fill({ color: 0x6e8c36, alpha: 0.75 });
+      this.torchMeltGraphics.circle(t.x, t.y, 10).fill({ color: 0x6b4c2c, alpha: 0.75 });
+    }
+
+    // Workbench is an interaction prop: never fades (isOccluder = false)
+    const wbBaseX = 30 * TILE_SIZE;
+    const wbBaseY = 29 * TILE_SIZE;
+    const workbench = new Sprite(this.textures.workbench);
+    workbench.anchor.set(0, 1);
+    workbench.position.set(wbBaseX, wbBaseY);
+    workbench.zIndex = wbBaseY;
+    this.ySortedLayer.addChild(workbench);
+  }
+
+  private addSeasonalTileOverlays(tile: TileCell): void {
+    if (!this.textures) return;
+    const basePx = tile.x * TILE_SIZE;
+    const basePy = (tile.y + 1) * TILE_SIZE;
+
+    if (
+      tile.terrain === 'stone' &&
+      this.engine.grid.getTile(tile.x, tile.y - 1)?.terrain !== 'stone'
+    ) {
+      const cliffSnow = new Sprite(this.textures.seasonal.snowCapCliff);
+      cliffSnow.position.set(basePx, tile.y * TILE_SIZE);
+      this.seasonalSnowLayer.addChild(cliffSnow);
+    }
+
+    if (tile.structure === 'wall_wood') {
+      const snowWall = new Sprite(this.textures.seasonal.snowCapWall);
+      snowWall.anchor.set(0, 1);
+      snowWall.position.set(basePx, basePy);
+      this.seasonalSnowLayer.addChild(snowWall);
+
+      const autumnWall = new Sprite(this.textures.seasonal.autumnLeavesWall);
+      autumnWall.anchor.set(0, 1);
+      autumnWall.position.set(basePx, basePy);
+      this.seasonalAutumnLayer.addChild(autumnWall);
+    } else if (tile.structure === 'door_wood') {
+      const snowDoor = new Sprite(this.textures.seasonal.snowCapDoor);
+      snowDoor.anchor.set(0, 1);
+      snowDoor.position.set(basePx, basePy);
+      this.seasonalSnowLayer.addChild(snowDoor);
+    }
+
+    if (tile.resource === 'ore_deposit') {
+      const snowOre = new Sprite(this.textures.seasonal.snowCapOre);
+      snowOre.anchor.set(0.5, 0.85);
+      snowOre.position.set(basePx + TILE_SIZE / 2, basePy);
+      this.seasonalSnowLayer.addChild(snowOre);
+    }
+
+    if (tile.resource === 'wheat') {
+      const snowWheat = new Sprite(this.textures.seasonal.snowCapWheat);
+      snowWheat.anchor.set(0.5, 1);
+      snowWheat.position.set(basePx + TILE_SIZE / 2, basePy);
+      this.seasonalSnowLayer.addChild(snowWheat);
+    }
+
+    if (
+      tile.structure !== 'floor_wood' &&
+      (tile.prop === 'crate' ||
+        tile.prop === 'fence' ||
+        tile.prop === 'flower_pot' ||
+        tile.prop === 'smelter' ||
+        tile.prop === 'anvil')
+    ) {
+      const snowTex =
+        tile.prop === 'smelter'
+          ? this.textures.seasonal.snowCapSmelter
+          : tile.prop === 'anvil'
+            ? this.textures.seasonal.snowCapAnvil
+            : this.textures.seasonal.snowCapProp;
+      const snowProp = new Sprite(snowTex);
+      snowProp.anchor.set(0, 1);
+      snowProp.position.set(basePx, basePy);
+      this.seasonalSnowLayer.addChild(snowProp);
+
+      const autumnProp = new Sprite(this.textures.seasonal.autumnLeavesGround);
+      autumnProp.anchor.set(0, 1);
+      autumnProp.position.set(basePx, basePy);
+      this.seasonalAutumnLayer.addChild(autumnProp);
+    }
+  }
+
+  private addTerrainSprite(tile: TileCell): void {
+    if (!this.textures) return;
+    const px = tile.x * TILE_SIZE;
+    const py = tile.y * TILE_SIZE;
+
+    if (tile.terrain === 'stone') {
+      const sprite = new Sprite(this.textures.stoneTop);
+      sprite.position.set(px, py);
+      this.terrainLayer.addChild(sprite);
+
+      const nGrass = this.engine.grid.getTile(tile.x, tile.y - 1)?.terrain !== 'stone';
+      const sGrass = this.engine.grid.getTile(tile.x, tile.y + 1)?.terrain !== 'stone';
+      const wGrass = this.engine.grid.getTile(tile.x - 1, tile.y)?.terrain !== 'stone';
+      const eGrass = this.engine.grid.getTile(tile.x + 1, tile.y)?.terrain !== 'stone';
+
+      if (nGrass) {
+        this.cliffBevelGraphics.rect(px, py, TILE_SIZE, 2).fill(0x8c8982);
+        this.cliffBevelGraphics.rect(px + 2, py, 4, 1).fill(0x3f3d3a);
+        this.cliffBevelGraphics.rect(px + 9, py, 5, 1).fill(0x3f3d3a);
+      }
+      if (wGrass) {
+        this.cliffBevelGraphics.rect(px, py, 2, TILE_SIZE).fill(0x8c8982);
+        this.cliffBevelGraphics.rect(px, py + 1, 1, 6).fill(0x3f3d3a);
+        this.cliffBevelGraphics.rect(px, py + 10, 1, 5).fill(0x3f3d3a);
+      }
+      if (eGrass) {
+        this.cliffBevelGraphics.rect(px + TILE_SIZE - 2, py, 2, TILE_SIZE).fill(0x63605c);
+        this.cliffBevelGraphics.rect(px + TILE_SIZE - 1, py + 2, 1, 5).fill(0x3f3d3a);
+        this.cliffBevelGraphics.rect(px + TILE_SIZE - 1, py + 9, 1, 6).fill(0x3f3d3a);
+      }
+      if (sGrass) {
+        const cliff = new Sprite(this.textures.stoneCliffFront);
+        cliff.position.set(px, py + TILE_SIZE - 3);
+        this.terrainLayer.addChild(cliff);
+      }
+      return;
+    }
+
+    const baseSprite = new Sprite(this.textures.grassBase[0]);
+    baseSprite.position.set(px, py);
+    this.terrainLayer.addChild(baseSprite);
+    this.grassSprites.push(baseSprite);
+
+    const c = clusterNoise(tile.x, tile.y);
+    const h = tileHash(tile.x, tile.y);
+    if (c < 0.36 && h < 35) {
+      this.cliffBevelGraphics.ellipse(px + 8, py + 8, 12, 9).fill(0x79a240);
+    } else if (c > 0.64 && h < 35) {
+      this.cliffBevelGraphics.ellipse(px + 8, py + 8, 12, 9).fill(0x83ad48);
+    }
+    if (c > 0.52 && h < 22) {
+      const detail = new Sprite(this.textures.grassDetail[h % this.textures.grassDetail.length]);
+      detail.position.set(px, py);
+      this.terrainLayer.addChild(detail);
+    }
+  }
+
+  private addFloorSprite(tile: TileCell): void {
+    if (!this.textures) return;
+    if (tile.structure === 'floor_wood') {
+      const sprite = new Sprite(this.textures.floorWood);
+      sprite.position.set(tile.x * TILE_SIZE, tile.y * TILE_SIZE);
+      this.floorLayer.addChild(sprite);
+    } else if (tile.structure === 'farmland') {
+      const px = tile.x * TILE_SIZE;
+      const py = tile.y * TILE_SIZE;
+      const sprite = new Sprite(this.textures.farmland);
+      sprite.position.set(px, py);
+      this.floorLayer.addChild(sprite);
+      this.farmlandSprites.push(sprite);
+
+      const nFarm = this.engine.grid.getTile(tile.x, tile.y - 1)?.structure === 'farmland';
+      const sFarm = this.engine.grid.getTile(tile.x, tile.y + 1)?.structure === 'farmland';
+      const wFarm = this.engine.grid.getTile(tile.x - 1, tile.y)?.structure === 'farmland';
+      const eFarm = this.engine.grid.getTile(tile.x + 1, tile.y)?.structure === 'farmland';
+
+      if (!nFarm) {
+        this.farmlandEdgeGraphics.rect(px + 2, py - 2, 4, 2).fill(0x6e4d2e);
+        this.farmlandEdgeGraphics.rect(px + 8, py - 1, 6, 1).fill(0x634427);
+        this.farmlandEdgeGraphics.rect(px + 3, py - 1, 2, 1).fill(0x785534);
+      }
+      if (!sFarm) {
+        this.farmlandEdgeGraphics.rect(px + 1, py + TILE_SIZE, 5, 2).fill(0x50341c);
+        this.farmlandEdgeGraphics.rect(px + 8, py + TILE_SIZE, 6, 1).fill(0x634427);
+        this.farmlandEdgeGraphics
+          .rect(px + 2, py + TILE_SIZE + 2, 4, 1)
+          .fill({ color: 0x2a1e17, alpha: 0.28 });
+      }
+      if (!wFarm) {
+        this.farmlandEdgeGraphics.rect(px - 2, py + 2, 2, 5).fill(0x6e4d2e);
+        this.farmlandEdgeGraphics.rect(px - 1, py + 9, 1, 4).fill(0x634427);
+      }
+      if (!eFarm) {
+        this.farmlandEdgeGraphics.rect(px + TILE_SIZE, py + 3, 2, 4).fill(0x634427);
+        this.farmlandEdgeGraphics.rect(px + TILE_SIZE, py + 10, 1, 4).fill(0x50341c);
+      }
+    }
+  }
+
+  private addYSortedObjects(tile: TileCell): void {
+    if (!this.textures) return;
+    const basePx = tile.x * TILE_SIZE;
+    const basePy = (tile.y + 1) * TILE_SIZE;
+
+    if (tile.structure === 'wall_wood') {
+      const mask = this.engine.grid.getWallMask(tile.x, tile.y);
+      const wall = new Sprite(this.textures.walls[mask]);
+      wall.anchor.set(0, 1);
+      wall.position.set(basePx, basePy);
+      wall.zIndex = basePy;
+      this.ySortedLayer.addChild(wall);
+      this.occludables.push({
+        sprite: wall,
+        baseTileX: tile.x + 0.5,
+        baseTileY: tile.y + 1,
+        radiusX: 1.1,
+        backRangeY: 1.6,
+        hiddenAlpha: 0.35,
+        isOccluder: true,
+      });
+    } else if (tile.structure === 'door_wood') {
+      const door = new Sprite(this.textures.doorWood);
+      door.anchor.set(0, 1);
+      door.position.set(basePx, basePy);
+      door.zIndex = basePy;
+      this.ySortedLayer.addChild(door);
+      this.occludables.push({
+        sprite: door,
+        baseTileX: tile.x + 0.5,
+        baseTileY: tile.y + 1,
+        radiusX: 1.0,
+        backRangeY: 1.5,
+        hiddenAlpha: 0.4,
+        isOccluder: true,
+      });
+    }
+
+    if (tile.resource === 'wheat') {
+      const h = tileHash(tile.x, tile.y);
+      const variantIdx = h % this.textures.wheatVariants.length;
+      const ox = (h % 3) - 1;
+      const oy = ((h >> 2) % 3) - 1;
+      const wheat = new Sprite(this.textures.wheatVariants[variantIdx]);
+      wheat.anchor.set(0.5, 1);
+      wheat.position.set(basePx + TILE_SIZE / 2 + ox, basePy + oy);
+      wheat.zIndex = basePy + oy - 1;
+      this.ySortedLayer.addChild(wheat);
+      this.wheatSprites.push(wheat);
+    }
+
+    if (tile.resource === 'ore_deposit') {
+      const ore = new Sprite(this.textures.oreDeposit);
+      ore.anchor.set(0.5, 0.85);
+      ore.position.set(basePx + TILE_SIZE / 2, basePy);
+      ore.zIndex = basePy;
+      this.ySortedLayer.addChild(ore);
+    }
+
+    if (tile.resource === 'tree_small') {
+      const trunk = new Sprite(this.textures.treeSmallTrunk);
+      trunk.anchor.set(0.5, 1);
+      trunk.position.set(basePx + TILE_SIZE / 2, basePy);
+      trunk.zIndex = basePy;
+      this.ySortedLayer.addChild(trunk);
+
+      const canopy = new Sprite(this.textures.treeSmallCanopy);
+      canopy.anchor.set(0.5, 1);
+      canopy.position.set(basePx + TILE_SIZE / 2, basePy);
+      canopy.zIndex = basePy + 1;
+      this.ySortedLayer.addChild(canopy);
+      this.treeCanopies.push(canopy);
+
+      this.occludables.push({
+        sprite: canopy,
+        baseTileX: tile.x + 0.5,
+        baseTileY: tile.y + 1,
+        radiusX: 1.35,
+        backRangeY: 2.2,
+        hiddenAlpha: 0.14,
+        isOccluder: true,
+      });
+    }
+
+    if (tile.resource === 'tree_large') {
+      const trunk = new Sprite(this.textures.treeLargeTrunk);
+      trunk.anchor.set(0.5, 1);
+      trunk.position.set(basePx + TILE_SIZE / 2, basePy);
+      trunk.zIndex = basePy;
+      this.ySortedLayer.addChild(trunk);
+
+      const canopy = new Sprite(this.textures.treeLargeCanopy);
+      canopy.anchor.set(0.5, 1);
+      canopy.position.set(basePx + TILE_SIZE / 2, basePy);
+      canopy.zIndex = basePy + 1;
+      this.ySortedLayer.addChild(canopy);
+      this.treeCanopies.push(canopy);
+
+      this.occludables.push({
+        sprite: canopy,
+        baseTileX: tile.x + 0.5,
+        baseTileY: tile.y + 1,
+        radiusX: 1.75,
+        backRangeY: 3.0,
+        hiddenAlpha: 0.12,
+        isOccluder: true,
+      });
+    }
+
+    if (tile.prop === 'bed') {
+      // Bed base always solid (alpha 1.0) below sleeping villager, blanket overlay above villager
+      const bed = new Sprite(this.textures.bed);
+      bed.anchor.set(0.06, 1);
+      bed.position.set(basePx, basePy);
+      bed.zIndex = basePy - 4;
+      this.ySortedLayer.addChild(bed);
+
+      const blanket = new Sprite(this.textures.bedBlanketOverlay);
+      blanket.anchor.set(0.06, 1);
+      blanket.position.set(basePx, basePy);
+      blanket.zIndex = basePy;
+      this.ySortedLayer.addChild(blanket);
+    } else if (tile.prop === 'crate') {
+      const isBarrel = tile.x % 2 === 0;
+      const propSprite = new Sprite(isBarrel ? this.textures.barrel : this.textures.crate);
+      propSprite.anchor.set(0, 1);
+      propSprite.position.set(basePx, basePy);
+      propSprite.zIndex = basePy;
+      this.ySortedLayer.addChild(propSprite);
+    } else if (tile.prop === 'fence') {
+      const mask = this.engine.grid.getFenceMask(tile.x, tile.y);
+      const fence = new Sprite(this.textures.fences[mask]);
+      fence.anchor.set(0, 1);
+      fence.position.set(basePx, basePy);
+      fence.zIndex = basePy;
+      this.ySortedLayer.addChild(fence);
+    } else if (tile.prop === 'torch') {
+      const torch = new Sprite(this.textures.torch);
+      torch.anchor.set(0, 1);
+      torch.position.set(basePx, basePy);
+      torch.zIndex = basePy;
+      this.ySortedLayer.addChild(torch);
+      this.lightSources.push({ x: basePx + 8, y: basePy - 12, radius: 64, phase: tile.x * 1.7 + tile.y });
+      if (tile.structure !== 'floor_wood') {
+        this.outdoorTorchPositions.push({ x: basePx + 8, y: basePy - 2 });
+      }
+    } else if (tile.prop === 'flower_pot') {
+      const pot = new Sprite(this.textures.flowerPot);
+      pot.anchor.set(0, 1);
+      pot.position.set(basePx, basePy);
+      pot.zIndex = basePy;
+      this.ySortedLayer.addChild(pot);
+    } else if (tile.prop === 'oven') {
+      const oven = new Sprite(this.textures.oven);
+      oven.anchor.set(0, 1);
+      oven.position.set(basePx, basePy);
+      oven.zIndex = basePy;
+      this.ySortedLayer.addChild(oven);
+      this.lightSources.push({ x: basePx + 8, y: basePy - 8, radius: 56, phase: tile.x * 2.3 + tile.y });
+    } else if (tile.prop === 'smelter') {
+      const smelter = new Sprite(this.textures.smelter);
+      smelter.anchor.set(0, 1);
+      smelter.position.set(basePx, basePy);
+      smelter.zIndex = basePy;
+      this.ySortedLayer.addChild(smelter);
+      this.lightSources.push({ x: basePx + 8, y: basePy - 7, radius: 68, phase: tile.x * 1.9 + tile.y });
+    } else if (tile.prop === 'anvil') {
+      const anvil = new Sprite(this.textures.anvil);
+      anvil.anchor.set(0, 1);
+      anvil.position.set(basePx, basePy);
+      anvil.zIndex = basePy;
+      this.ySortedLayer.addChild(anvil);
+    }
+  }
+
+  private syncVillagerEntities(): void {
+    if (!this.textures) return;
+    for (const v of this.engine.world.entities) {
+      if (this.villagerVisuals.has(v.id)) continue;
+
+      const sprite = new Sprite(this.textures.villagerFrames[v.variant][0]);
+      sprite.anchor.set(0.5, 1);
+      this.ySortedLayer.addChild(sprite);
+
+      const label = new Text({
+        text: v.name,
+        style: {
+          fontFamily: 'monospace',
+          fontSize: 8,
+          fill: 0xf7f3eb,
+          stroke: { color: 0x422414, width: 2 },
+        },
+      });
+      label.anchor.set(0.5, 0);
+      this.uiOverlayLayer.addChild(label);
+
+      const idleBubble = new Sprite(this.textures.idleBubble);
+      idleBubble.anchor.set(0.5, 1);
+      this.uiOverlayLayer.addChild(idleBubble);
+
+      const sleepBubble = new Sprite(this.textures.sleepBubble);
+      sleepBubble.anchor.set(0.5, 1);
+      this.uiOverlayLayer.addChild(sleepBubble);
+
+      const coldBubble = new Sprite(this.textures.coldBubble);
+      coldBubble.anchor.set(0.5, 1);
+      this.uiOverlayLayer.addChild(coldBubble);
+
+      const chatBubble = new Sprite(this.textures.chatBubble);
+      chatBubble.anchor.set(0.5, 1);
+      this.uiOverlayLayer.addChild(chatBubble);
+
+      this.villagerVisuals.set(v.id, {
+        variant: v.variant,
+        sprite,
+        label,
+        idleBubble,
+        sleepBubble,
+        coldBubble,
+        chatBubble,
+        animAccumMs: 0,
+        frameIndex: 0,
+      });
+    }
+  }
+
+  private buildMerchantNpc(): void {
+    if (!this.textures) return;
+    const snap = this.engine.getSnapshot();
+    const px = Math.round(snap.merchantPos.x * TILE_SIZE);
+    const py = Math.round(snap.merchantPos.y * TILE_SIZE);
+
+    const vehicle = new Sprite(this.textures.merchantStalls[snap.activeMerchant.id][0]);
+    vehicle.anchor.set(0.5, 1);
+    vehicle.position.set(px, py);
+    vehicle.zIndex = py;
+    this.merchantVehicleSprite = vehicle;
+
+    const snowOverlay = new Sprite(this.textures.seasonal.snowCapStall);
+    snowOverlay.anchor.set(0.5, 1);
+    snowOverlay.position.set(px, py);
+    snowOverlay.zIndex = py + 0.1;
+    snowOverlay.alpha = this.seasonalSnowLayer.alpha;
+    this.ySortedLayer.addChild(snowOverlay);
+    this.merchantSnowSprite = snowOverlay;
+
+    const autumnOverlay = new Sprite(this.textures.seasonal.autumnLeavesStall);
+    autumnOverlay.anchor.set(0.5, 1);
+    autumnOverlay.position.set(px, py);
+    autumnOverlay.zIndex = py + 0.2;
+    autumnOverlay.alpha = this.seasonalAutumnLayer.alpha;
+    this.ySortedLayer.addChild(autumnOverlay);
+    this.merchantAutumnSprite = autumnOverlay;
+
+    this.ySortedLayer.addChild(vehicle);
+
+    const npc = new Sprite(this.textures.merchants[snap.activeMerchant.id][0]);
+    npc.anchor.set(0.5, 1);
+    npc.position.set(px - 22, py + 2);
+    npc.zIndex = py + 2;
+    this.merchantSprite = npc;
+    this.ySortedLayer.addChild(npc);
+
+    const label = new Text({
+      text: snap.activeMerchant.name,
+      style: {
+        fontFamily: 'monospace',
+        fontSize: 8,
+        fill: 0xf7f3eb,
+        stroke: { color: 0x422414, width: 2 },
+      },
+    });
+    label.anchor.set(0.5, 0);
+    label.position.set(px - 22, py + 3);
+    this.merchantLabel = label;
+    this.lastMerchantId = snap.activeMerchant.id;
+    this.uiOverlayLayer.addChild(label);
+  }
+
+  private syncMerchantNpc(snap: SimSnapshot, deltaMS: number): void {
+    if (
+      !this.textures ||
+      !this.merchantVehicleSprite ||
+      !this.merchantSnowSprite ||
+      !this.merchantAutumnSprite ||
+      !this.merchantSprite ||
+      !this.merchantLabel
+    ) {
+      return;
+    }
+
+    const merchantId = snap.activeMerchant.id;
+    if (this.lastMerchantId !== merchantId) {
+      this.lastMerchantId = merchantId;
+      this.merchantLabel.text = snap.activeMerchant.name;
+    }
+
+    const px = Math.round(snap.merchantPos.x * TILE_SIZE);
+    const py = Math.round(snap.merchantPos.y * TILE_SIZE);
+
+    if (snap.merchantPhase === 'PARKED') {
+      if (this.engine.getSpeed() > 0) {
+        this.merchantAnimAccumMs += deltaMS * this.engine.getSpeed();
+        if (this.merchantAnimAccumMs >= 480) {
+          this.merchantAnimAccumMs = 0;
+          this.merchantIdleFrame = (this.merchantIdleFrame + 1) % 2;
+        }
+      }
+      this.merchantCartFrame = 0;
+      this.merchantDustAccumMs = 0;
+      this.merchantVehicleSprite.texture =
+        this.textures.merchantStalls[merchantId][this.merchantIdleFrame];
+      this.merchantVehicleSprite.scale.x = 1;
+      this.merchantVehicleSprite.position.set(px, py);
+      this.merchantVehicleSprite.zIndex = py;
+
+      this.merchantSnowSprite.texture = this.textures.seasonal.snowCapStall;
+      this.merchantSnowSprite.scale.x = 1;
+      this.merchantSnowSprite.position.set(px, py);
+      this.merchantSnowSprite.zIndex = py + 0.1;
+      this.merchantAutumnSprite.texture = this.textures.seasonal.autumnLeavesStall;
+      this.merchantAutumnSprite.scale.x = 1;
+      this.merchantAutumnSprite.position.set(px, py);
+      this.merchantAutumnSprite.zIndex = py + 0.2;
+      this.merchantAutumnSprite.visible = true;
+
+      this.merchantSprite.texture = this.textures.merchants[merchantId][this.merchantIdleFrame];
+      this.merchantSprite.visible = true;
+      this.merchantSprite.position.set(px - 22, py + 2);
+      this.merchantSprite.zIndex = py + 2;
+      this.merchantLabel.position.set(px - 22, py + 3);
+    } else {
+      if (this.engine.getSpeed() > 0) {
+        this.merchantAnimAccumMs += deltaMS * this.engine.getSpeed();
+        if (this.merchantAnimAccumMs >= 130) {
+          this.merchantAnimAccumMs = 0;
+          this.merchantCartFrame = (this.merchantCartFrame + 1) % 4;
+        }
+        // Wheel dust particles while cart is moving
+        this.merchantDustAccumMs += deltaMS * this.engine.getSpeed();
+        if (this.merchantDustAccumMs >= 180 && this.particles.length < 180) {
+          this.merchantDustAccumMs = 0;
+          const dustDir = snap.merchantFacing === 'right' ? -1 : 1;
+          this.particles.push({
+            x: px + dustDir * 12,
+            y: py - 2,
+            vx: dustDir * 0.012,
+            vy: -0.01,
+            lifeMs: 0,
+            maxLifeMs: 420,
+            color: 0xb89c72,
+          });
+        }
+      }
+      this.merchantVehicleSprite.texture =
+        this.textures.merchantCarts[merchantId][this.merchantCartFrame];
+      this.merchantVehicleSprite.scale.x = snap.merchantFacing === 'right' ? -1 : 1;
+      this.merchantVehicleSprite.position.set(px, py);
+      this.merchantVehicleSprite.zIndex = py;
+
+      this.merchantSnowSprite.texture = this.textures.seasonal.snowCapCart;
+      this.merchantSnowSprite.scale.x = this.merchantVehicleSprite.scale.x;
+      this.merchantSnowSprite.position.set(px, py);
+      this.merchantSnowSprite.zIndex = py + 0.1;
+      this.merchantAutumnSprite.visible = false;
+
+      this.merchantSprite.visible = false;
+      this.merchantLabel.position.set(px, py + 2);
+    }
+
+    this.merchantSnowSprite.alpha = this.seasonalSnowLayer.alpha;
+    this.merchantAutumnSprite.alpha = this.seasonalAutumnLayer.alpha;
+
+    if (merchantId === 'pak_budi' || merchantId === 'ardi' || merchantId === 'mbah_darto') {
+      const lx =
+        snap.merchantPhase === 'PARKED'
+          ? px - 14
+          : snap.merchantFacing === 'right'
+            ? px + 10
+            : px - 10;
+      this.merchantDynamicLight = {
+        x: lx,
+        y: py - 16,
+        radius: snap.merchantPhase === 'PARKED' ? 76 : 58,
+        phase: 1.7,
+      };
+    } else {
+      this.merchantDynamicLight = null;
+    }
+  }
+
+  private syncVillagersAndOcclusion(deltaMS: number, currentTick: number): void {
+    if (!this.textures) return;
+    const isSimRunning = this.engine.getSpeed() > 0;
+    const villagers = this.engine.world.entities;
+
+    for (const v of villagers) {
+      const vis = this.villagerVisuals.get(v.id);
+      if (!vis) continue;
+
+      const isMoving = isSimRunning && v.taskState === 'MOVING';
+      if (isMoving) {
+        vis.animAccumMs += deltaMS * this.engine.getSpeed();
+        if (vis.animAccumMs >= 130) {
+          vis.animAccumMs = 0;
+          vis.frameIndex = (vis.frameIndex + 1) % 4;
+        }
+      } else {
+        vis.animAccumMs = 0;
+        vis.frameIndex = 0;
+      }
+
+      vis.sprite.texture = this.textures.villagerFrames[vis.variant][vis.frameIndex];
+
+      const px = Math.round(v.position.x * TILE_SIZE);
+      const isSleeping = v.taskState === 'SLEEPING' && v.sleepTarget !== null;
+      const bedBaseY = isSleeping && v.sleepTarget ? (Math.floor(v.sleepTarget.y) + 1) * TILE_SIZE : 0;
+      const py = isSleeping ? bedBaseY - 8 : Math.round(v.position.y * TILE_SIZE);
+
+      vis.sprite.position.set(px, py);
+      vis.sprite.zIndex = isSleeping ? bedBaseY - 2 : py;
+
+      vis.label.position.set(px, (isSleeping ? bedBaseY : py) + 1);
+      const isCold = v.warmth < 30;
+      const isChatting = currentTick < v.chattingUntilTick;
+      vis.coldBubble.visible = isCold;
+      vis.coldBubble.position.set(px, py - 24);
+      vis.chatBubble.visible = !isCold && isChatting;
+      vis.chatBubble.position.set(px, py - 24);
+      vis.idleBubble.visible = !isCold && !isChatting && v.taskState === 'IDLE';
+      vis.idleBubble.position.set(px, py - 24);
+      vis.sleepBubble.visible = !isCold && v.taskState === 'SLEEPING';
+      vis.sleepBubble.position.set(px, py - 24);
+    }
+
+    const fadeStep = Math.min(1, deltaMS * 0.015);
+    for (const item of this.occludables) {
+      let shouldHide = false;
+      if (this.proximityHideEnabled && item.isOccluder) {
+        for (const v of villagers) {
+          const dx = Math.abs(v.position.x - item.baseTileX);
+          const dy = item.baseTileY - v.position.y;
+          if (dx <= item.radiusX && dy >= -0.15 && dy <= item.backRangeY) {
+            shouldHide = true;
+            break;
+          }
+        }
+      }
+      const targetAlpha = shouldHide ? item.hiddenAlpha : 1.0;
+      item.sprite.alpha += (targetAlpha - item.sprite.alpha) * fadeStep;
+    }
+  }
+
+  private syncTaskOverlays(): void {
+    if (!this.textures) return;
+    const tasks = this.engine.taskManager.getAllTasks();
+
+    this.taskOverlayContainer.removeChildren();
+    this.taskProgressGraphics.clear();
+
+    for (const task of tasks) {
+      const px = task.targetX * TILE_SIZE;
+      const py = task.targetY * TILE_SIZE;
+
+      // Blueprint ghost preview for build/farm tasks
+      let blueprintTex = null;
+      if (task.type === 'build_wall') blueprintTex = this.textures.walls[0];
+      else if (task.type === 'build_door') blueprintTex = this.textures.doorWood;
+      else if (task.type === 'build_floor') blueprintTex = this.textures.floorWood;
+      else if (task.type === 'build_bed') blueprintTex = this.textures.bed;
+      else if (task.type === 'build_crate') blueprintTex = this.textures.crate;
+      else if (task.type === 'build_fence') blueprintTex = this.textures.fences[0];
+      else if (task.type === 'build_torch') blueprintTex = this.textures.torch;
+      else if (task.type === 'build_flower_pot') blueprintTex = this.textures.flowerPot;
+      else if (task.type === 'build_oven') blueprintTex = this.textures.oven;
+      else if (task.type === 'build_smelter') blueprintTex = this.textures.smelter;
+      else if (task.type === 'build_anvil') blueprintTex = this.textures.anvil;
+      else if (task.type === 'plant_wheat') blueprintTex = this.textures.farmland;
+
+      if (blueprintTex) {
+        const ghost = new Sprite(blueprintTex);
+        if (
+          task.type === 'build_wall' ||
+          task.type === 'build_door' ||
+          task.type === 'build_bed' ||
+          task.type === 'build_crate' ||
+          task.type === 'build_fence' ||
+          task.type === 'build_torch' ||
+          task.type === 'build_flower_pot' ||
+          task.type === 'build_oven' ||
+          task.type === 'build_smelter' ||
+          task.type === 'build_anvil'
+        ) {
+          ghost.anchor.set(0, 1);
+          ghost.position.set(px, py + TILE_SIZE);
+        } else {
+          ghost.position.set(px, py);
+        }
+        ghost.alpha = 0.5;
+        ghost.tint = 0xc9e8a8;
+        this.taskOverlayContainer.addChild(ghost);
+      }
+
+      const marker = new Sprite(this.textures.taskMarker);
+      marker.position.set(px, py);
+      this.taskOverlayContainer.addChild(marker);
+
+      if (task.progressTicks > 0) {
+        const pct = Math.min(1, task.progressTicks / task.workTicksRequired);
+        this.taskProgressGraphics.rect(px + 2, py - 4, 12, 3).fill(0x3b2618);
+        this.taskProgressGraphics.rect(px + 3, py - 3, Math.round(10 * pct), 1).fill(0xffa630);
+      }
+    }
+  }
+
+  private syncGhostPreview(): void {
+    if (!this.textures || this.toolMode === 'none' || !this.hoveredTile) {
+      this.ghostContainer.visible = false;
+      return;
+    }
+
+    this.ghostContainer.visible = true;
+    const { x, y } = this.hoveredTile;
+    const px = x * TILE_SIZE;
+    const py = y * TILE_SIZE;
+    const valid = this.engine.canApplyToolAtTile(this.toolMode, x, y);
+
+    this.ghostHighlight.clear();
+    this.ghostHighlight
+      .rect(px, py, TILE_SIZE, TILE_SIZE)
+      .fill({ color: valid ? 0x84cc16 : 0xef4444, alpha: 0.25 })
+      .stroke({ width: 1, color: valid ? 0xa3e635 : 0xf87171, alpha: 0.9 });
+
+    let previewTex = null;
+    if (this.toolMode === 'build_wall') previewTex = this.textures.walls[0];
+    else if (this.toolMode === 'build_door') previewTex = this.textures.doorWood;
+    else if (this.toolMode === 'build_floor') previewTex = this.textures.floorWood;
+    else if (this.toolMode === 'build_bed') previewTex = this.textures.bed;
+    else if (this.toolMode === 'build_crate') previewTex = this.textures.crate;
+    else if (this.toolMode === 'build_fence') previewTex = this.textures.fences[0];
+    else if (this.toolMode === 'build_torch') previewTex = this.textures.torch;
+    else if (this.toolMode === 'build_flower_pot') previewTex = this.textures.flowerPot;
+    else if (this.toolMode === 'build_oven') previewTex = this.textures.oven;
+    else if (this.toolMode === 'build_smelter') previewTex = this.textures.smelter;
+    else if (this.toolMode === 'build_anvil') previewTex = this.textures.anvil;
+    else if (this.toolMode === 'farm_plot') previewTex = this.textures.farmland;
+
+    if (previewTex) {
+      if (!this.ghostSprite) {
+        this.ghostSprite = new Sprite(previewTex);
+        this.ghostContainer.addChild(this.ghostSprite);
+      } else {
+        this.ghostSprite.texture = previewTex;
+      }
+      this.ghostSprite.visible = true;
+      if (
+        this.toolMode === 'build_wall' ||
+        this.toolMode === 'build_door' ||
+        this.toolMode === 'build_bed' ||
+        this.toolMode === 'build_crate' ||
+        this.toolMode === 'build_fence' ||
+        this.toolMode === 'build_torch' ||
+        this.toolMode === 'build_flower_pot' ||
+        this.toolMode === 'build_oven' ||
+        this.toolMode === 'build_smelter' ||
+        this.toolMode === 'build_anvil'
+      ) {
+        this.ghostSprite.anchor.set(0, 1);
+        this.ghostSprite.position.set(px, py + TILE_SIZE);
+      } else {
+        this.ghostSprite.anchor.set(0, 0);
+        this.ghostSprite.position.set(px, py);
+      }
+      this.ghostSprite.alpha = 0.6;
+      this.ghostSprite.tint = valid ? 0xd9f99d : 0xfca5a5;
+    } else if (this.ghostSprite) {
+      this.ghostSprite.visible = false;
+    }
+  }
+
+  private drawGridOverlay(): void {
+    const mapW = GRID_WIDTH * TILE_SIZE;
+    const mapH = GRID_HEIGHT * TILE_SIZE;
+
+    this.gridOverlayGraphics.clear();
+    for (let x = 0; x <= GRID_WIDTH; x++) {
+      const px = x * TILE_SIZE;
+      this.gridOverlayGraphics.moveTo(px, 0).lineTo(px, mapH);
+    }
+    for (let y = 0; y <= GRID_HEIGHT; y++) {
+      const py = y * TILE_SIZE;
+      this.gridOverlayGraphics.moveTo(0, py).lineTo(mapW, py);
+    }
+    this.gridOverlayGraphics.stroke({ width: 1, color: 0x243018, alpha: 0.18 });
+  }
+
+  public destroy(): void {
+    this.isDestroyed = true;
+    if (this.app) {
+      this.app.canvas.removeEventListener('pointerdown', this.onPointerDownBound);
+      this.app.canvas.removeEventListener('pointermove', this.onPointerMoveBound);
+      this.app.canvas.removeEventListener('contextmenu', this.onContextMenuBound);
+    }
+    window.removeEventListener('pointerup', this.onPointerUpBound);
+    this.camera?.destroy();
+    this.camera = null;
+    if (this.app) {
+      this.app.destroy(true, { children: true });
+      this.app = null;
+    }
+  }
+}
