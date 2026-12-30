@@ -1,157 +1,143 @@
-# Dokumentasi Teknis, Arsitektur, dan Panduan Lengkap Proyek: Lembah Peninggalan (Colony Simulation Open World)
+# Dokumentasi Teknis, Arsitektur, Alur, Karakter, dan Panduan Lengkap Proyek: Lembah Peninggalan (Colony Simulation Open World — Rust WebAssembly + TypeScript)
 
-Dokumen ini menjelaskan secara lengkap dan rinci seluruh aspek proyek **Lembah Peninggalan (Colony Simulation — Open World Chunk 16×16)** hingga **Fase 22**, mencakup identitas dunia (*World Bible*), arsitektur perangkat lunak, daftar seluruh berkas sumber, tumpukan teknologi, sistem dunia terbuka berbasis *chunk*, 3 Cincin Zona, seluruh daftar bioma, tanah dasar, struktur, sumber daya alam, perabotan, bangunan puncak, mekanika simulasi, kecerdasan buatan koloni cerdas (*Smart Colony AI*), 3 suku tetangga otonom berdistrik asimetris, karavan regional dan kurir antar-suku, 4 pedagang tamu dengan rumor pasar dinamis, sistem pos terdepan (*outpost*) dan serikat kerja (*guild*), progresi tingkat desa hingga Tingkat 5 (*Persekutuan Lembah*), sistem empat musim dan cuaca ekstrem langka, sistem grafis *pixel art*, sistem audio spasial, penyimpanan IndexedDB berkompresi, antarmuka pengguna empat sudut, *deployment* ke GitHub Pages, serta panduan lengkap cara bermain.
-
----
-
-## 1. Identitas Dunia dan Filosofi Desain ("Lembah Peninggalan")
-
-**Lembah Peninggalan** adalah permainan **Cozy Survival-Logistics & Geopolitical Colony Simulation** dua dimensi (*2D Top-Down Pixel Art*) yang berjalan langsung di peramban (*browser*). Permainan ini memadukan kehangatan kehidupan desa dengan kerasnya eksplorasi dunia terbuka, ekonomi *scavenge-craft* tanpa jalan pintas beli instan, serta dunia luar yang berjalan otonom.
-
-### Empat Pilar Desain Utama
-1. **Kehidupan Desa yang Hangat dan Manusiawi:** Warga memiliki kasur masing-masing (`bedOwnerId`), sifat individu (*trait*), keahlian bertingkat, serta rutinitas sosial seperti berkumpul mengobrol di dekat obor atau tungku saat senja, melihat-lihat lapak pedagang, dan merayakan Festival Akhir Tahun.
-2. **Ekonomi Scavenge & Craft (Anti-Beli Instan):** Koin dipakai untuk bahan habis pakai dan diplomasi, sedangkan teknologi puncak wajib dibuka menggunakan **Cetak Biru Kuno (`ancientBlueprint`)** yang diperoleh dari penjarahan **Reruntuhan Kuno (`ancient_ruin`)** lalu dirakit sendiri di ruangan **Bengkel (`WORKSHOP`)**. Peralatan besi memiliki durabilitas (`toolDurability` maksimal `150`) dan harus dirawat di paron (`anvil`), sementara tungku mengonsumsi bahan bakar selama Musim Dingin.
-3. **Skala Dunia, Ekologi, dan Geopolitik 3 Cincin Zona:** Peta `512×512` petak dibagi secara konsentris dari pusat desa `(30, 30)` menjadi tiga cincin risiko:
-   * **Zona 1 — Lembah Dalam (`<= 45` petak):** Area desa awal yang aman dan subur.
-   * **Zona 2 — Perbatasan (`46–110` petak):** Wilayah tempat bermukimnya **3 Suku Tetangga** asimetris serta reruntuhan kuno berpeluang `40%` menjatuhkan Cetak Biru Kuno.
-   * **Zona 3 — Wilayah Terlupakan (`> 110` petak):** Wilayah terluar yang lebih dingin (penurunan kehangatan warga `+25%` lebih cepat), tempat deposit mineral langka **Bara Purba (`cinder_deposit`)** berada, dan reruntuhan kuno di zona ini dipastikan memberikan Cetak Biru Kuno serta Bara Purba.
-4. **Skala Populasi dan Dunia Mandiri:** Seiring berkembangnya populasi dari `3` warga awal hingga kapasitas maksimal `40` warga pada Tingkat `5`, manajemen bergeser ke **Serikat Kerja (`GuildSystem`)**, **Pos Terdepan (`OutpostSystem`)**, serta **Auto-Maintain**, sementara di luar layar tiga suku tetangga dan karavan regional tetap berproduksi, menebang, bertani, menambang, dan berdagang secara nyata.
+Dokumen ini adalah dokumentasi teknis dan naratif lengkap tanpa ringkasan untuk proyek **Lembah Peninggalan (Colony Simulation — Open World Chunk 16×16)** pada kondisi mutakhirnya (hingga implementasi **Rust WebAssembly Core**, **100% Pure Observer Mode**, **Pernikahan & Demografi Realistis**, **Jalan Lurus Antarkota**, **Ekonomi Arbitrase Multi-Kota**, dan **Simulasi Offline Catch-Up**).
 
 ---
 
-## 2. Tumpukan Teknologi (*Technology Stack*)
+## 1. Identitas Dunia, Cerita, dan Filosofi Desain ("Lembah Peninggalan")
 
-1. **Bahasa Pemrograman:** TypeScript versi `5.7.2` dengan mode pemeriksaan ketat (*strict mode*, tanpa tipe `any`, `noUnusedLocals: true`, `noUnusedParameters: true`, dan `noFallthroughCasesInSwitch: true`).
-2. **Bundler dan Pengembangan:** Vite versi `6.1.0` dengan `@vitejs/plugin-react` versi `4.3.4`, `base: './'`, dan format Web Worker ES Module (`worker: { format: 'es' }`).
-3. **Mesin Grafis:** PixiJS versi `8.9.0` (WebGPU utama dengan cadangan WebGL2, `scaleMode = 'nearest'`) menggunakan **Viewport Chunk Culling** dan pembulatan koordinat piksel demi mempertahankan `60` *frame* per detik.
-4. **Entity Component System:** Miniplex versi `2.0.0` (`World<VillagerEntity>`) untuk mengelola entitas warga beserta komponen posisi, kebutuhan, sifat, keahlian, durabilitas alat, pos terdepan, dan serikatnya.
-5. **Pencarian Jalur Lintas Chunk:** Algoritma *A-Star* di dalam *Dedicated Web Worker* (`pathfinding.worker.ts`) dengan **Sliding Window Grid** berukuran `64×64` petak (`4.096` byte `Uint8Array`), dukungan **Multi-Segment Intermediate Waypoint** untuk perjalanan jarak jauh lintas *chunk*, **Stuck / Unreachable Guard**, serta cadangan sinkron otomatis.
-6. **Penyimpanan Lokal Berkompresi:** IndexedDB *native* (`colony_sim_60x60_db`) dengan kompresi `CompressionStream('gzip')` dan `DecompressionStream('gzip')`, format simpanan versi `2` (*Dirty-Chunk Saving*), empat slot (`autosave`, `slot_1`, `slot_2`, `slot_3`), ekspor/impor berkas JSON, migrasi otomatis dari `localStorage` lama, serta penyimpanan hingga `60` bingkai *timelapse* harian berformat `image/webp`.
-7. **Antarmuka Pengguna dan State:** React versi `19.0.0`, React DOM versi `19.0.0`, dan Zustand versi `5.0.0`.
-8. **Sistem Suara Prosedural dan Spasial:** Web Audio API tanpa berkas audio eksternal, lengkap dengan atenuasi jarak terhadap titik fokus kamera dan pembangkit suara lingkungan (*ambient*) adaptif siang/malam serta cuaca.
+**Lembah Peninggalan** adalah simulasi koloni dunia terbuka dua dimensi (*2D Top-Down Pixel Art Colony Simulation / Digital Terrarium*) yang berjalan 100% secara algoritmik dan otonom di sisi klien (*browser*) pada `60` *frame* per detik tanpa mengandalkan model kecerdasan buatan eksternal, tanpa API *key*, dan tanpa server pusat.
+
+### A. Konsep Utama: 100% Pure Observer Mode (*Digital Terrarium*)
+Pemain berperan murni sebagai **Pengamat** (layaknya mengamati koloni semut atau terarium hidup):
+1. **Tanpa Kabut (*No Fog of War*):** Seluruh peta dunia terbuka `512×512` petak (`32×32` *chunk* berukuran `16×16`) terbuka penuh sejak detik pertama.
+2. **Tanpa Kendali Manual NPC:** Seluruh antarmuka perintah manual (`BuildPanel`, `JobsPanel`, klik tebang manual di kanvas, maupun tombol *toggle* pengamat) telah dihilangkan. Warga desa utama dan warga tiga kota tetangga mengambil keputusan hidup, bekerja, membangun rumah, membuka jalan antarkota, menikah, melahirkan, berdagang, hingga menghadapi kematian sepenuhnya secara mandiri.
+3. **Dunia Tidak Pernah Reset & Berjalan Saat Tab Ditutup:**
+   * Setiap `10` detik, setiap pergantian hari permainan, dan saat tab ditutup (`beforeunload`), kondisi dunia disimpan otomatis ke slot `autosave` di IndexedDB lengkap dengan cap waktu nyata (`lastSavedRealTimeMs`).
+   * Ketika halaman dibuka kembali—termasuk setelah pembaruan kode di GitHub Pages—mesin otomatis memuat `autosave`, menjaga seluruh bangunan, pernikahan, keturunan, tambang yang sudah habis, serta ekonomi yang ada, lalu menjalankan **`simulateOfflineCatchUp(elapsedMs)`** untuk memajukan simulasi sesuai lama waktu tab ditinggalkan.
+
+### B. Empat Pilar Referensi & Tiga Cincin Zona
+1. **Kehangatan Desa (*Studio Ghibli / Vinland Saga / Clanfolk*):** Warga memiliki kasur masing-masing (`bedOwnerId`), sifat (*trait*), pernikahan (`spouseId`), keluarga, obrolan sosial senja di dekat obor, serta perayaan Festival Akhir Tahun.
+2. **Ekonomi Scavenge & Craft (*S.T.A.L.K.E.R. G.A.M.M.A. / Dr. Stone / Kenshi*):** Kemajuan bangunan puncak wajib menggunakan **Cetak Biru Kuno (`ancientBlueprint`)** dari penjarahan **Reruntuhan Kuno (`ancient_ruin`)** dan dirakit di bengkel (`WORKSHOP`), sementara alat besi memiliki durabilitas (`toolDurability` maksimal `150`) dan harus diperbaiki di paron (`anvil`).
+3. **Tiga Cincin Zona Ekologi & Geopolitik (*Dune / RimWorld / Necesse*):**
+   * **Zona 1 — Lembah Dalam (`<= 45` petak dari `(30, 30)`):** Pusat desa utama awal yang aman dan subur.
+   * **Zona 2 — Perbatasan (`46–110` petak):** Tempat berdirinya **3 Kota Suku Tetangga** (*Benteng Bara*, *Bandar Sungai*, *Dusun Rimba*) serta reruntuhan kuno berpeluang `40%` menjatuhkan `ancientBlueprint`.
+   * **Zona 3 — Wilayah Terlupakan (`> 110` petak):** Wilayah paling keras (penurunan kehangatan warga `+25%` lebih cepat), tempat kemunculan mineral langka **Bara Purba (`cinder_deposit`)**, dan reruntuhan kuno di zona ini dipastikan memberikan `ancientBlueprint` serta `ancientEmber`.
+4. **Skala Populasi & Dunia Mandiri (*Songs of Syx*):** Kapasitas warga desa utama dapat tumbuh secara organik hingga `150` warga dan total warga tiga suku hingga `150` warga (`300` total agen aktif di satu peta).
 
 ---
 
-## 3. Arsitektur Proyek dan Daftar Lengkap Berkas
+## 2. Tumpukan Teknologi dan Keterhubungan Antar-Bahasa (Rust + WebAssembly + TypeScript)
 
-Proyek mematuhi aturan pemisahan ketat di `RULES.md` (lapisan `/src/sim/` dilarang mengimpor PixiJS atau React) dan standar visual di `ART_BIBLE.md` (palet hangat bumi `PALETTE`, *colored outline*, perspektif tiga perempat atas-bawah, *contact shadow*, `isOccluder`, dan `seasonalOverlay`).
+Proyek ini memadukan **Rust (WebAssembly)** untuk komputasi algoritma jalur terberat dengan **TypeScript Strict**, **PixiJS 8**, **Miniplex ECS**, **React 19**, dan **Zustand 5**.
 
-### Berkas Konfigurasi, CI/CD, dan Dokumen Utama
-* `package.json`, `tsconfig.json`, `vite.config.ts`, `.gitignore`, `index.html`
+### Alur Keterhubungan Kode Lintas Bahasa (`Rust → WASM → Worker → Simulasi → Render → UI`)
+1. **Lapisan Komputasi Native Rust (`rust-sim/src/lib.rs` → `public/wasm/lembah_sim.wasm`):**
+   * Dikompilasi menggunakan `cargo build --target wasm32-unknown-unknown --release` (`opt-level = 3`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`) menjadi biner mandiri `lembah_sim.wasm` berukuran `149.886` byte tanpa ketergantungan *crate* eksternal.
+   * Menggunakan memori linear statis yang dialokasikan satu kali (`WALKABLE`, `CLOSED`, `BEST_G`, `PARENT`, `HEAP_IDX`, `HEAP_F`, `HEAP_G`, `PATH_OUT`) sehingga eksekusi `find_path_wasm` memakai *binary min-heap* dengan **nol alokasi memori (*zero heap allocation*)**.
+   * Juga menyediakan fungsi `combine_considerations_wasm` untuk kombinasi pertimbangan IAUS.
+2. **Lapisan Web Worker (`src/sim/pathfinding.worker.ts` & `src/sim/PathfindingClient.ts`):**
+   * Saat *worker* dimulai, `initWasmInWorker()` memuat `../wasm/lembah_sim.wasm` (kompatibel baik di `localhost` maupun di subpath GitHub Pages `./wasm/lembah_sim.wasm`) melalui `fetch` dan `WebAssembly.instantiate`.
+   * Untuk jalur pendek/menengah (`<= 64×64`), `PathfindingClient` mengirim *TypedArray* (`Uint8Array`) menggunakan **Transferable Object** ke *worker*, lalu *worker* menyalinnya ke `get_walkable_ptr()` di memori WASM dan memanggil `find_path_wasm` (dengan *fallback* otomatis ke TypeScript apabila WASM belum selesai termuat pada milidetik pertama).
+   * Untuk perjalanan jarak jauh lintas-*chunk* (`> 64×64`), digunakan jendela **`128×128`** dengan **2-Level Chunk-Portal HPA\***: Level 1 mencari urutan gerbang (*portal*) antar-klaster `16×16` mengelilingi sungai/tembok, lalu Level 2 memanggil `runLocalAStar` (Rust WASM) ke portal target.
+3. **Lapisan Simulasi Headless TypeScript (`/src/sim/`):**
+   * Dilarang keras mengimpor PixiJS maupun React (`RULES.md`).
+   * `SimulationEngine.ts` menjalankan *fixed-timestep loop* (`TICKS_PER_DAY = 2400`, kecepatan `0x`, `1x`, `2x`, `3x`, `5x`), memanggil `ensureGridCache()` berbasis `gridRevision` agar kueri panas (`isNearHeatSource`, `findWarmingTarget`, `findFreeBed`, `countWorldTrees`, `hasCovenantHall`) berjalan dalam **$O(1)$** tanpa memindai seluruh peta tiap *tick*, serta menerapkan **AI Time-Slicing** (`i % 10 === tickCount % 10` saat populasi `> 12`).
+4. **Lapisan Rendering PixiJS 8 (`src/render/ColonyRenderer.ts`):**
+   * Menggunakan WebGPU utama dengan *fallback* otomatis ke WebGL2 (`scaleMode = 'nearest'`).
+   * Berlangganan `latestSnap` (`cachedSnap`) agar tidak memanggil `getSnapshot()` 60 kali per detik, melakukan **Viewport Chunk Culling**, **Viewport Entity Culling** (`bounds ± 32px`), *Y-sorting*, *Darkness Lightmap* dinamis, serta membatasi pembaruan `syncTaskOverlays()`.
+5. **Lapisan Penyimpanan (`src/storage/SaveManager.ts`) & Audio (`src/audio/SoundEngine.ts`):**
+   * IndexedDB *native* (`colony_sim_60x60_db`) dengan kompresi `CompressionStream('gzip')` (`autosave`, `slot_1`..`slot_3`, plus `60` bingkai *timelapse* `image/webp`) serta pembangkit suara retro & *ambient* Web Audio API spasial tanpa berkas audio eksternal.
+6. **Lapisan Pengelola State & UI (`src/store/useGameStore.ts` & `/src/ui/`):**
+   * Store Zustand menjembatani `SimulationEngine`, `ColonyRenderer`, `SaveManager`, dan `SoundEngine` ke komponen React (`HudOverlay`, `ObserverPanel`, `Minimap`, `TradePanel`, `DiplomacyPanel`, `TierPanel`, `SettingsPanel`, `TimelapseModal`, `VictoryModal`, `DevPanel`).
+
+---
+
+## 3. Daftar Lengkap Berkas Proyek dan Fungsinya
+
+### A. Rust Core & Konfigurasi Proyek
+* `rust-sim/Cargo.toml` & `rust-sim/src/lib.rs`: Proyek Rust penghasil biner WebAssembly `public/wasm/lembah_sim.wasm`.
+* `public/wasm/lembah_sim.wasm`: Biner WebAssembly terkompilasi untuk *pathfinding* dan perhitungan utilitas.
+* `package.json`, `tsconfig.json`, `vite.config.ts`, `.gitignore`, `index.html`, `src/main.tsx`, `src/vite-env.d.ts`, `src/index.css`.
 * `.github/workflows/deploy.yml`: Alur kerja GitHub Actions otomatis ke GitHub Pages pada setiap *push* ke cabang `main`.
-* `RULES.md` dan `ART_BIBLE.md`: Pedoman arsitektur dan standar visual permanen.
-* `src/vite-env.d.ts`, `src/main.tsx`, `src/index.css`: Titik masuk aplikasi dan gaya antarmuka *pixel art* adaptif empat musim.
+* `RULES.md` & `ART_BIBLE.md`: Pedoman permanen arsitektur dan standar visual *pixel art*.
 
-### Lapisan Simulasi (`/src/sim/` — Logika Murni)
-* `src/sim/types.ts`: Konstanta dunia (`CHUNK_SIZE = 16`, `MIN_CHUNK_COORD = -16`, `MAX_CHUNK_COORD = 15`, `TILE_SIZE = 16`) dan seluruh antarmuka tipe data.
-* `src/sim/ChunkSystem.ts`: Generator dunia prosedural `512×512` menggunakan *2D Value Noise* (`worldSeed`) untuk bioma `MEADOW`, `DEEP_FOREST`, `HIGHLANDS`, `RIVERLANDS`, `berry_bush`, `ancient_ruin`, dan `cinder_deposit` (Zona 3), serta pengelolaan *flag* `isDirty` per *chunk*.
-* `src/sim/GridSystem.ts`: Pembungkus `ChunkSystem` dengan API terpadu (`getTile`, `setTerrain`, `setStructure`, `setResource`, `setProp`, `setBedOwner`, `getWallMask`, `getFenceMask`, `getRoadMask`, `isWalkable`).
-* `src/sim/FogOfWarSystem.ts`: Penyimpanan status kabut eksplorasi (`Uint8Array(256)` per *chunk*: `0 = UNEXPLORED`, `1 = EXPLORED`), kompresi heksadesimal untuk penyimpanan, dan batas aman penjelajahan `80` petak.
-* `src/sim/Pathfinding.ts`, `src/sim/pathfinding.worker.ts`, dan `src/sim/PathfindingClient.ts`: Pencarian jalur *A-Star* di Web Worker berbasis *Sliding Window* `64×64` dan *intermediate waypoint* lintas *chunk*.
-* `src/sim/TaskManager.ts`: Antrean tugas global dengan **Utility Scoring** (`score = urgencyWeight + skillLevel * 4 - distance * 0.8`) agar tugas kritis diprioritaskan di atas tugas dekoratif.
-* `src/sim/RoomSystem.ts`: Algoritma *Flood-Fill* dengan batas aman `MAX_ROOM_TILES = 256` untuk mendeteksi `BEDROOM`, `KITCHEN`, `STORAGE`, `WORKSHOP`, dan `GENERAL`.
-* `src/sim/ProgressionSystem.ts`: Evaluasi syarat naik tingkat desa dari Tingkat `1` hingga Tingkat `5` (`maxVillagers`: `5`, `9`, `16`, `28`, `40`).
-* `src/sim/SeasonSystem.ts` dan `src/sim/WeatherSystem.ts`: Siklus `4` musim (`12` hari per musim, rasio siang:malam adaptif per musim) dan cuaca normal maupun ekstrem langka (`HEAVY_STORM`, `HEATWAVE`, `GALE`, `BLIZZARD`) dengan peringatan `4` jam permainan sebelum terjadi.
-* `src/sim/MerchantSystem.ts`: Pengelolaan rotasi `4` pedagang tamu beserta status perjalanan (`ARRIVING`, `PARKED`, `DEPARTING`), rumus harga barter, rumor pasar dinamis (*Lightweight A-Life*), dan saturasi pasar.
-* `src/sim/TribeSettlementBuilder.ts`: Generator tata kota berbasis petak asli untuk `3` suku tetangga asimetris (*Benteng Bara* Tingkat 4, *Bandar Sungai* Tingkat 3, *Dusun Rimba* Tingkat 1) beserta perlindungan `tribeOwnerId`.
-* `src/sim/TribeSystem.ts`: Pengelolaan reputasi suku (`-100..100`), kondisi internal suku (*A-Life*), gudang nyata suku (`TribeStockpile`), AI warga NPC suku yang memutasi petak dunia nyata, ekspansi otonom berbasis ekonomi nyata, **Karavan Regional**, **Kurir Antar-Suku**, dan **Active LOD** (`<= 48` petak dari fokus kamera).
-* `src/sim/OutpostSystem.ts`: Pengelolaan **Pos Terdepan (`outpost_banner`)** dengan radius aman `14` petak dan penamaan otomatis berbasis arah mata angin.
-* `src/sim/GuildSystem.ts`: Pengelolaan `4` serikat kerja (`general`, `builders`, `harvesters`, `explorers`) beserta prioritas kerja kolektif.
-* `src/sim/EventSystem.ts`: Kejadian desa non-intrusif (*Pengembara Tersesat* dan *Festival Akhir Tahun*).
-* `src/sim/SimulationEngine.ts`: Mesin simulasi *fixed-timestep* (`TICKS_PER_DAY = 2400`, kecepatan `0x`, `1x`, `2x`, `3x`), AI warga (`Auto-Maintain`, *Pre-Trip Check*, *Anti-Suicidal Weather AI*, kepemilikan kasur, kehangatan, durabilitas alat, regenerasi hutan harian), dan serialisasi *Dirty-Chunk Saving*.
+### B. Modul Simulasi (`/src/sim/` & `/src/sim/ai/`)
+* `src/sim/types.ts`: Definisi konstanta dunia (`CHUNK_SIZE = 16`, `MIN_CHUNK_COORD = -16`, `MAX_CHUNK_COORD = 15`, `TILE_SIZE = 16`, `TICKS_PER_DAY = 2400`) dan seluruh tipe data entitas, demografi (`LifeStage`, `DeathCause`, `DemographicStats`), ekonomi, suku, dan serialisasi (`SerializedSimState`).
+* `src/sim/ai/UtilityMath.ts`: Fungsi kurva respons IAUS (`clamp01`, `curveLinear`, `curvePolynomial`, `curveLogistic`) dan `combineConsiderations` (*Dave Mark Compensation Factor* `1 - 1/n`).
+* `src/sim/ai/InfluenceMapSystem.ts`: Peta lalu lintas langkah kaki (*Desire Paths* dengan peluruhan harian `0.85`), fungsi skor zona hunian (`scoreResidentialSite` — menjauhi `smelter`/`blast_furnace`, mendekati `oven`/`torch`/`water`), dan skor kesuburan ladang (`scoreFarmlandSite`).
+* `src/sim/ChunkSystem.ts`: Generator dunia prosedural `512×512` menggunakan *2D Value Noise* (`worldSeed`) untuk bioma `MEADOW`, `DEEP_FOREST`, `HIGHLANDS`, `RIVERLANDS`, `berry_bush`, `ancient_ruin`, dan `cinder_deposit` (Zona 3) lengkap dengan cadangan terbatas `resourceAmount` dan *flag* `isDirty`.
+* `src/sim/GridSystem.ts`: API akses dan mutasi petak (`getTile`, `setTerrain`, `setStructure`, `setResource`, `depleteResource`, `setProp`, `setBedOwner`, `getWallMask`, `getFenceMask`, `getRoadMask`, `isWalkable`).
+* `src/sim/FogOfWarSystem.ts`: Dikonfigurasi dengan `allRevealed = true` permanen sehingga seluruh dunia terbuka bagi pengamat dan AI.
+* `src/sim/Pathfinding.ts`, `src/sim/pathfinding.worker.ts`, & `src/sim/PathfindingClient.ts`: *Fallback* A* sinkron serta klien & *worker* WebAssembly Rust + 2-Level HPA*.
+* `src/sim/TaskManager.ts`: Antrean tugas global menggunakan kurva respons IAUS + *hysteresis* (`1.25x` momentum untuk `lastTaskCategory`).
+* `src/sim/AutonomousMayorSystem.ts`: Otak otonom desa utama yang merencanakan rumah `6×5` berjarak *buffer* `2` petak, mengisi perabotan (`furnishExistingHouses`: 2 kasur, 1 peti, 1 pot bunga per rumah baru tanpa menyentuh rumah awal), membangun fasilitas produksi tunggal (menghindari duplikasi menara/tungku), memanen sumber daya lintas peta (`planMapWideGathering`), membangun jalan batu & jembatan ortogonal berbentuk L antarkota (`planInterCityHighways`), mendirikan *outpost* di Zona 2–3, menanam ulang pohon (*adaptive reforestation*), serta berdagang & mengirim upeti otomatis.
+* `src/sim/RoomSystem.ts`: Deteksi ruangan *Flood-Fill* berbatas aman `MAX_ROOM_TILES = 256` (`BEDROOM`, `KITCHEN`, `STORAGE`, `WORKSHOP`, `GENERAL`).
+* `src/sim/ProgressionSystem.ts`: Evaluasi naik tingkat desa `1`–`5` (`Rumah` → `Dusun` → `Desa` → `Kota` → `Kota Persekutuan`) dengan *soft cap* populasi (`12`, `28`, `55`, `100`, `150`).
+* `src/sim/EconomySystem.ts`: Pelacakan `globalMoneySupply`, `globalGoodsIndex`, `inflationRate` (`0.65`–`3.25`), `totalWorldTrees`, riwayat 30 hari (`economyHistory`), dan `worldLog`.
+* `src/sim/SeasonSystem.ts` & `src/sim/WeatherSystem.ts`: Siklus `4` musim (`12` hari per musim, rasio siang:malam adaptif) dan cuaca normal/ekstrem langka.
+* `src/sim/MerchantSystem.ts`: Rotasi `4` pedagang tamu (`ARRIVING`, `PARKED`, `DEPARTING`), rumor pasar dinamis, saturasi pasar, dan penyesuaian harga berbasis inflasi.
+* `src/sim/TribeSettlementBuilder.ts`: Generator tata kota berdistrik berbasis petak asli untuk `3` suku asimetris (*Benteng Bara*, *Bandar Sungai*, *Dusun Rimba*) yang membersihkan sumber daya di bawah lantai/dinding rumah.
+* `src/sim/TribeSystem.ts`: Kecerdasan buatan 3 suku tetangga otonom (menebang pohon, menambang `ore_deposit` hingga habis, bertani, memasak, melebur besi, membangun rumah baru `planAutonomousTribeHouse`, menikah, melahirkan anak, mengalami kelaparan/wabah/penuaan, naik tingkat kota), **4 Karavan Regional** dengan **Arbitrase Harga Dinamis**, serta **Kurir Antar-Suku**.
+* `src/sim/OutpostSystem.ts`, `src/sim/GuildSystem.ts`, `src/sim/EventSystem.ts`, & `src/sim/SimulationEngine.ts`.
 
-### Lapisan Grafis (`/src/render/`), Penyimpanan (`/src/storage/`), Audio (`/src/audio/`), State (`/src/store/`), dan Antarmuka (`/src/ui/`)
-* `src/render/palette.ts`, `src/render/artPrimitives.ts`, `src/render/PixelArtFactory.ts`, `src/render/CameraController.ts`, `src/render/ColonyRenderer.ts`
-* `src/storage/SaveManager.ts`
-* `src/audio/SoundEngine.ts`
-* `src/store/useGameStore.ts`
-* `src/ui/App.tsx`, `src/ui/PixelIcons.tsx`, `src/ui/PixelUI.tsx`, `src/ui/i18n.ts`, `src/ui/HudOverlay.tsx`, `src/ui/Minimap.tsx`, `src/ui/BuildPanel.tsx`, `src/ui/JobsPanel.tsx`, `src/ui/TradePanel.tsx`, `src/ui/DiplomacyPanel.tsx`, `src/ui/TierPanel.tsx`, `src/ui/SettingsPanel.tsx`, `src/ui/TimelapseModal.tsx`, `src/ui/VictoryModal.tsx`, `src/ui/DevPanel.tsx`
+### C. Lapisan Grafis, Penyimpanan, Audio, State, dan UI
+* `src/render/palette.ts`, `src/render/artPrimitives.ts`, `src/render/PixelArtFactory.ts`, `src/render/CameraController.ts`, `src/render/ColonyRenderer.ts`.
+* `src/storage/SaveManager.ts`, `src/audio/SoundEngine.ts`, `src/store/useGameStore.ts`.
+* `src/ui/App.tsx`, `src/ui/HudOverlay.tsx`, `src/ui/ObserverPanel.tsx`, `src/ui/Minimap.tsx`, `src/ui/TradePanel.tsx`, `src/ui/DiplomacyPanel.tsx`, `src/ui/TierPanel.tsx`, `src/ui/SettingsPanel.tsx`, `src/ui/TimelapseModal.tsx`, `src/ui/VictoryModal.tsx`, `src/ui/DevPanel.tsx`, `src/ui/PixelIcons.tsx`, `src/ui/PixelUI.tsx`, `src/ui/i18n.ts`.
 
 ---
 
-## 4. Daftar Lengkap Bioma, Lapisan Peta, Objek, dan Entitas
+## 4. Alat dan Pipeline Pembuatan Aset (*Procedural Pixel Art Generator*)
 
-### A. Bioma Dunia Terbuka (*BiomeType*)
-1. **`MEADOW` (Padang Rumput):** Area terbuka hijau zaitun dengan pepohonan jarang dan singkapan batu kecil.
-2. **`DEEP_FOREST` (Hutan Lebat):** Hutan kaya pohon besar dan kecil serta **Semak Beri Liar (`berry_bush`)**.
-3. **`HIGHLANDS` (Dataran Tinggi Berbatu):** Dataran berbatu kaya **Deposit Bijih (`ore_deposit`)** dan menjadi lokasi kemunculan langka **Deposit Bara Purba (`cinder_deposit`)** di Zona 3.
-4. **`RIVERLANDS` (Lembah Sungai):** Aliran sungai dan danau alami (`terrain = 'water'`) yang mempercepat pertumbuhan gandum (`+25%` dalam radius `2` petak) dan membeku pada Musim Dingin.
+Seluruh visual bangunan, karakter, kendaraan pedagang, tanaman, dan lingkungan tidak menggunakan berkas gambar PNG eksternal, melainkan **digambar secara prosedural langsung dari kode TypeScript** saat inisialisasi oleh `PixelArtFactory.ts` melalui primitif piksel di `artPrimitives.ts` dan palet di `palette.ts`:
 
-### B. Lapisan Tanah Dasar (*TerrainType*)
-1. **`grass`:** Padang rumput yang berinterpolasi warna mengikuti empat musim.
-2. **`stone`:** Dataran batu tambang dengan dinding tebing tiga perempat dan lapisan salju saat Musim Dingin.
-3. **`water`:** Air sungai/danau dengan animasi `3` *frame* riak air dan tepian pantai dangkal; tidak dapat dilalui kecuali diberi `bridge_wood`, dan membeku menjadi `frozenWater` saat Musim Dingin.
-
-### C. Lapisan Struktur (*StructureType*)
-1. **`floor_wood`:** Lantai papan kayu interior (selalu hangat dan bebas salju).
-2. **`wall_wood`:** Dinding kayu (`2` Kayu) dengan penyambungan otomatis `16` arah.
-3. **`door_wood`:** Pintu kayu (`2` Kayu) yang dapat dilalui warga (`isWalkable = true`) sekaligus menutup ruangan.
-4. **`farmland`:** Lahan garapan tempat gandum tumbuh (`+25%` lebih cepat dekat air, `+50%` dalam radius `12` petak `watermill`).
-5. **`road_stone`:** Jalan batu pipih hangat (`1` Bijih) dengan penyambungan `16` arah; mempercepat langkah warga **`+30%`** serta kurir/karavan **`+35%`**.
-6. **`bridge_wood`:** Jembatan kayu (`2` Kayu) yang hanya dipasang di atas `water` agar dapat diseberangi.
-
-### D. Lapisan Sumber Daya Alam dan Point of Interest (*ResourceType*)
-1. **`tree_large` & `tree_small`:** Menghasilkan `6` dan `3` Kayu (kanopi bersifat `isOccluder = true`). Mengalami regenerasi alami pada Musim Semi dan Musim Panas.
-2. **`ore_deposit`:** Deposit bijih oranye; menghasilkan `3` Bijih.
-3. **`cinder_deposit`:** Deposit Bara Purba di Zona 3 (`HIGHLANDS`) atau muncul pasca-badai (`45%` peluang setelah `BLIZZARD` atau `HEAVY_STORM` berakhir); menghasilkan `2` **Bara Purba (`ancientEmber`)**.
-4. **`wheat`:** Rumpun gandum; menghasilkan `2` Gandum (`+20%` saat Musim Gugur).
-5. **`berry_bush` & `berry_bush_empty`:** Menghasilkan `+2` Roti saat dipanen dan tumbuh kembali setelah `3` hari (lebih cepat `2x` jika bersekutu dengan Suku Rimba).
-6. **`ancient_ruin`:** Reruntuhan kuno (`32×32px`); memberi hadiah koin, batang besi, atau alat besi, serta berpeluang `40%` (Zona 2) atau `100%` (Zona 3) memberikan **Cetak Biru Kuno (`ancientBlueprint`)**.
-
-### E. Lapisan Perabotan, Infrastruktur, dan Bangunan Puncak (*PropType*)
-1. **`bed` (`3` Kayu):** Kasur kayu dengan sistem kepemilikan permanen (`bedOwnerId`).
-2. **`crate` (`2` Kayu):** Peti kayu berbilah; di ruangan `STORAGE` menambah kapasitas gudang `+20` per peti.
-3. **`fence` (`1` Kayu):** Pagar pembatas `16` arah.
-4. **`torch` (`1` Kayu):** Obor malam (terdaftar pada *Darkness Lightmap*) sekaligus pencair salju di sekitarnya.
-5. **`flower_pot` (`1` Kayu):** Pot bunga dekorasi.
-6. **`oven` (`2` Kayu, `1` Bijih):** Tungku masak roti dan sumber kehangatan ruangan.
-7. **`smelter` (`3` Kayu, `3` Bijih — Tingkat 2):** Tungku peleburan `2` Bijih + `1` Kayu menjadi `1` Batang Besi (`ironIngot`).
-8. **`anvil` (`2` Kayu, `2` Batang Besi — Tingkat 2):** Paron untuk menempa Alat Besi (`ironTool`) dan memperbaiki durabilitas alat yang aus.
-9. **`watchtower` (`4` Kayu, `2` Bijih):** Menara pengintai (`24×40px`) yang langsung membuka *Fog of War* permanen radius `18` petak dan menerangi malam.
-10. **`outpost_banner` (`6` Kayu, `4` Bijih, `1` Batang Besi):** Panji Pos Terdepan yang membuka kabut radius `14` petak, menjadi zona aman berjarak minimal `28` petak dari desa utama dan `24` petak dari pos lain, memancarkan kehangatan radius `4` petak, dan menjadi basis kerja warga yang ditugaskan ke pos tersebut.
-11. **`blast_furnace` (`6` Kayu, `6` Bijih, `3` Batang Besi, `1` `ancientBlueprint` — Bangunan Puncak):** Tungku Tinggi yang melebur besi `50%` lebih cepat dengan hasil **`2x` lipat (`2` Batang Besi)**, mendukung bahan bakar Bara Purba, dan memancarkan kehangatan radius `8` petak saat Musim Dingin.
-12. **`watermill` (`6` Kayu, `4` Bijih, `2` Batang Besi, `1` `ancientBlueprint` — Bangunan Puncak):** Kincir Air animasi `4` frame di tepi sungai (`<= 1` petak dari `water`) yang mempercepat pertumbuhan gandum **`+50%`** dalam radius `12` petak (berhenti saat sungai membeku).
-13. **`covenant_hall` (`12` Kayu, `8` Bijih, `4` Batang Besi, `2` `ancientEmber`, `2` `ancientBlueprint` — Bangunan Puncak):** Balai Persekutuan yang memberi bonus kebahagiaan global **`+15`** dan menggandakan perolehan reputasi dari pengiriman upeti diplomasi.
-14. **`tribe_banner`:** Panji identitas permukiman suku tetangga (dilindungi oleh `tribeOwnerId`).
+1. **Master Palette & Musim (`src/render/palette.ts`):**
+   * `PALETTE` mendefinisikan ramp warna hangat bumi (*warm earthy*): `grass`, `soil`, `wood`, `warmStone`, `ore`, `foliage`, `fabric`, `iron`, `water`, `frozenWater`, dan `shadow` (masing-masing memiliki `highlight`, `midtone`, `shadow`, dan `outline` gelap berwarna—dilarang memakai `#000000` atau `#FFFFFF` murni).
+   * `SEASON_PALETTES` & `lerpRgbColor` menginterpolasi warna tanah, air, dan kanopi secara halus selama 2 hari terakhir setiap pergantian musim.
+2. **Alat Primitif Pixel Art (`src/render/artPrimitives.ts`):**
+   * `createBuffer(w, h)` & `bufferToTexture(buf)`: Membuat *pixel buffer* `RGBA` resolusi logis `16×16` per petak (atau `32×32`, `48×32`, `56×36`) lalu mengonversinya menjadi tekstur PixiJS `nearest-neighbor`.
+   * `fillRect`, `fillEllipse`, `fillPolygon`, `setPx`: Menggambar bentuk dasar tanpa *anti-aliasing* atau *blur* (anti-*mixels*).
+   * `applyColoredOutline(buf, outlineHex)`: Memberikan garis tepi berwarna gelap secara otomatis di sekeliling siluet sprite.
+   * `drawContactShadow`: Menggambar bayangan elips semi-transparan di dasar objek agar tidak melayang.
+   * `drawBevelBlock` & `drawWoodPlanks`: Menggambar perspektif tiga perempat atas-bawah (*top face* terang + *front face* vertikal 1 tingkat lebih gelap + serat papan kayu).
+   * `drawJaggedRock` & `drawFoliageCluster`: Menggambar bongkahan bijih bersudut tajam dan kanopi daun bertumpuk 3 tingkat *shading*.
+   * `drawSnowCap` & `drawAutumnLeavesOverlay`: Menghasilkan lapisan salju musiman dan daun gugur untuk semua objek eksterior.
+3. **Generator Aset Utama (`src/render/PixelArtFactory.ts`):**
+   * **Bangunan & Struktur:** `16` varian dinding (`walls[0..15]`), `16` varian pagar (`fences[0..15]`), `16` varian jalan batu (`roads[0..15]`), `floorWood`, `doorWood`, `farmland`, `bridgeWood`, dan `3` *frame* riak air (`waterFrames`) + es retak (`frozenWater`).
+   * **Perabotan & Bangunan Puncak:** `bed`, `crate`, `barrel`, `desk`, `torch`, `flowerPot`, `oven`, `smelter`, `anvil`, `watchtower` (`24×40px`), `outpostBanner`, `blastFurnace`, `watermillFrames` (animasi `4` *frame*), `covenantHall`, `tribeBanners`, dan `gravestone` (`12×16px`).
+   * **Karakter, Pedagang, & Single Source of Truth Portraits:** Menghasilkan `4` *frame* animasi jalan untuk `villagerFrames` (`hana`, `budi`, `eight`), `4` *frame* untuk `tribeVillagerFrames`, `4` *frame* gerobak + hewan penarik (`merchantCarts`), `2` *frame* lapak parkir (`merchantStalls`), `2` *frame* *idle* pedagang (`merchants`), serta mengekspor potret wajah *close-up* (`16×18px`) langsung ke `dataURL` sebagai `villagerPortraits` dan `merchantPortraits`.
 
 ---
 
-## 5. Sistem Suku Tetangga, Pedagang, Serikat, dan Progresi Desa
+## 5. Daftar Lengkap Bioma, Lingkungan, Objek, dan Karakter
 
-### A. Tiga Suku Tetangga Otonom (Zona 2)
-Setiap suku memiliki permukiman berdistrik berbasis petak asli, gudang persediaan sendiri (`TribeStockpile`), dan warga NPC yang benar-benar menebang pohon, bertani, memasak, menambang, melebur besi, serta mengeksekusi proyek ekspansi ketika bahan di gudangnya mencukupi:
-1. **Klan Penempa (`penempa` — "Benteng Bara", `HIGHLANDS`, mulai Tingkat `4`, `15` NPC):** Kota berpagar dengan dua `watchtower` gerbang, alun-alun pusat, jalan arteri `2` petak, distrik industri (`blast_furnace`, `smelter`, `anvil`), dan distrik hunian. Bonus sekutu (`reputation >= 60`): perbaikan alat di paron gratis dan harga beli besi/bara lebih murah `25%`.
-2. **Suku Hilir (`hilir` — "Bandar Sungai", `RIVERLANDS`, mulai Tingkat `3`, `11` NPC):** Permukiman tepi air lengkap dengan jembatan kayu, kincir air (`watermill`), ladang gandum luas, dan gudang besar. Bonus sekutu: pertumbuhan gandum seluruh desa `+15%`.
-3. **Suku Rimba (`rimba` — "Dusun Rimba", `DEEP_FOREST`, mulai Tingkat `1`, `6` NPC):** Permukiman rimba asri dengan `berry_bush` terawat dan mekanisme reboisasi otomatis (`tree_small`). Bonus sekutu: regenerasi semak beri `2x` lebih cepat dan radius pembukaan kabut ekspedisi `+2` petak.
+### A. Bioma, Tanah Dasar, Struktur, & Sumber Daya Alam
+* **Bioma (`BiomeType`):** `MEADOW` (padang rumput), `DEEP_FOREST` (hutan lebat + semak beri), `HIGHLANDS` (dataran berbatu + bijih + Bara Purba Zona 3), dan `RIVERLANDS` (aliran sungai + tepi pantai subur).
+* **Tanah (`TerrainType`):** `grass`, `stone` (dengan tebing tiga perempat), `water` (membeku menjadi es pada `WINTER`, hanya dapat diseberangi melalui `bridge_wood`).
+* **Struktur (`StructureType`):** `floor_wood`, `wall_wood` (`2` Kayu), `door_wood` (`2` Kayu), `farmland`, `road_stone` (`1` Bijih — mempercepat gerak warga `+30%` serta kurir/karavan `+35%`), `bridge_wood` (`2` Kayu).
+* **Sumber Daya (`ResourceType`):** `tree_large` (`6` Kayu), `tree_small` (`3` Kayu), `ore_deposit` (cadangan terbatas `15–30` bijih; habis permanen saat `0`), `cinder_deposit` (cadangan terbatas `8–16` Bara Purba di Zona 3 atau pasca-badai), `wheat` (`2` Gandum), `berry_bush` / `berry_bush_empty` (`+2` Roti instan, tumbuh ulang tiap `3` hari non-musim dingin), dan `ancient_ruin` (Koin, Besi, Alat Besi, serta `ancientBlueprint`).
+* **Perabotan & Bangunan (`PropType`):** `bed`, `crate`, `fence`, `torch`, `flower_pot`, `oven`, `smelter`, `anvil`, `watchtower`, `outpost_banner`, `blast_furnace`, `watermill`, `covenant_hall`, `tribe_banner`, dan `gravestone`.
 
-### B. Empat Pedagang Tamu, Karavan Regional, dan Kurir
-* **Pedagang Tamu Desa:** **Pak Budi** (Penulis — menjual *Buku Pelatihan*), **Mbah Darto** (Pandai Besi), **Bu Rini** (Pedagang Pangan), dan **Ardi** (Pengelana) bergiliran datang dengan gerobak beranimasi (`ARRIVING` → `PARKED` → `DEPARTING`), membawa **Rumor Pasar Dinamis** yang mencerminkan kondisi aktual suku tetangga (`CROP_FAILURE`, `ORE_BOOM`, `WOOD_SHORTAGE`, `FESTIVAL`) serta **Saturasi Pasar** (harga menyesuaikan jika barang dijual/dibeli berulang kali, ditandai panah `▲`/`▼`).
-* **Karavan Regional & Kurir:** Karavan pedagang bergerak antar-permukiman suku di peta (terlihat sebagai titik biru langit `#38bdf8` di *Minimap*) dan kurir suku membawa barang lintas wilayah, bergerak `35%` lebih cepat di atas `road_stone`.
-
-### C. Serikat Kerja (*Guild*) dan Progresi Tingkat `1`–`5`
-* **Serikat Kerja (`JobsPanel` tab `[Serikat]`):** `Serbaguna (general)`, `Pembangun (builders)`, `Tani & Dapur (harvesters)`, dan `Penjelajah (explorers)`. Anggota serikat spesialis memperoleh bonus efisiensi kerja **`+10%`**.
-* **Batas Warga & Syarat Tingkat Desa:**
-  * **Tingkat 1 (`5` warga maks)** → **Tingkat 2 (`9` warga, `40` Koin):** Punya `BEDROOM` dan `KITCHEN` (membuka `smelter` dan `anvil`).
-  * **Tingkat 2** → **Tingkat 3 (`16` warga, `120` Koin):** Punya `WORKSHOP` dan `>= 2` warga memakai Alat Besi.
-  * **Tingkat 3** → **Tingkat 4 (`28` warga, `250` Koin):** Minimal `8` warga dan kebahagiaan `>= 80`.
-  * **Tingkat 4** → **Tingkat 5 (`40` warga, `400` Koin):** Minimal `16` warga, memiliki `>= 2` `ancientBlueprint`, dan telah membangun minimal `1` `blast_furnace` atau `watermill`.
-* **Endgame "Persekutuan Lembah":** Tercapai apabila desa mencapai **Tingkat `5`**, membangun **`covenant_hall`**, dan menjalin status **Sekutu (`reputation >= 60`)** dengan minimal `2` dari `3` suku tetangga (memunculkan `VictoryModal` perayaan, dan pemain tetap dapat melanjutkan permainan bebas).
-
----
-
-## 6. Cara Bermain dan Fitur Antarmuka Utama
-
-1. **Kontrol Kamera & Waktu:** Seret kanvas dengan tetikus untuk menggeser kamera bebas di dunia `512×512`, gunakan gulir tetikus (*scroll*) untuk *zoom* (`0.5x`–`4x`), dan atur kecepatan `Pause`, `1x`, `2x`, atau `3x` di pojok kiri atas.
-2. **Eksplorasi & Membuka Kabut:** Pilih **Eksplorasi** di menu **Bangun & Aksi (`Aksi`)** lalu klik area tertutup kabut (maksimal `80` petak dari desa/area terbuka) untuk menancapkan bendera ekspedisi. Warga akan menempuh rute multi-segmen (termasuk membekali diri dengan roti jika jarak `> 30` petak) dan membuka radius `10` petak. Bangun **Menara Pengintai** untuk membuka radius `18` petak atau **Pos Terdepan (`outpost_banner`)** di Zona 2–3.
-3. **Navigasi Minimap & Peta Dunia (`M`):** Gunakan *Minimap* `176×176px` di kanan atas untuk melompat ke lokasi mana pun, atur zoom `+`/`-`, tekan ikon **Rumah** untuk kembali ke pusat desa, atau tekan **`M`** untuk membuka **Peta Dunia Besar (`520×520px`)** guna memantau aliran sungai, permukiman tiga suku, karavan regional, reruntuhan kuno, dan bendera ekspedisi.
-4. **Otomatisasi & Pekerjaan (`JobsPanel`):** Biarkan **Auto-Maintain** aktif (`ON`) agar warga otomatis menanam/memanen gandum, memasak roti cadangan, menebang kayu persiapan musim dingin di luar wilayah Suku Rimba, mengambil alat besi, serta memperbaiki alat yang hampir rusak di paron.
-5. **Diplomasi & Perdagangan:** Buka panel **Diplomasi** untuk melihat status suku yang telah ditemukan dan mengirim upeti untuk meraih bonus sekutu. Buka panel **Berdagang** saat pedagang tamu berstatus `PARKED` (titik hijau) untuk barter dan membaca rumor pasar.
-6. **Penyimpanan & Kilas Balik:** Simpan progres ke `4` slot IndexedDB terkompresi `gzip`, ekspor/impor berkas JSON cadangan, ambil foto desa PNG bersih, atau tonton perkembangan desa melalui **Kilas Balik Desa (Timelapse)**.
+### B. Karakter, Siklus Hidup, Pernikahan, dan Tiga Kota Suku
+* **Warga Desa Awal & Rekrutan:** `Hana`, `Budi`, `8`, serta rekrutan/keturunan (`Sari`, `Raka`, `Dewi`, `Tono`, `Laras`, `Bagas`, `Nadia`, `Wira`) dengan sifat (`HARDWORKER`, `COLD_RESISTANT`, `FRUGAL`, `CHEERFUL`) dan serikat (`general`, `builders`, `harvesters`, `explorers`).
+* **Siklus Hidup & Demografi:**
+  * Usia dihitung dalam `ageDays` (`48` hari = `1` tahun): `'CHILD'` (`< 12` tahun, makan `40%` lebih sedikit, skala visual `0.78`), `'ADULT'` (`12–54` tahun), dan `'ELDER'` (`>= 55` tahun, bergerak `20%` lebih lambat, rambut uban).
+  * **Pernikahan & Kelahiran:** Warga dewasa yang belum menikah dapat menikah (`spouseId`) saat bersosialisasi, meningkatkan kebahagiaan dan memicu kelahiran `'CHILD'` saat ada kasur kosong & stok roti cukup.
+  * **Kematian Permanen & Wabah:** Kelaparan (`hunger <= 0`), hipotermia (`warmth <= 0`), wabah kepadatan (`pop > 25` & roti kurang, menular dalam `<= 3` petak), serta usia tua (`> 60` tahun) dapat menyebabkan kematian permanen, meninggalkan `gravestone` di lokasi kematian. Jika desa utama punah, tersedia tombol **Bangkitkan Perintis Baru**.
+* **Tiga Kota Suku Tetangga Otonom (Zona 2):**
+  1. **Klan Penempa — *Benteng Bara*** (`HIGHLANDS`, mulai Lv. `4`, `15` NPC).
+  2. **Suku Hilir — *Bandar Sungai*** (`RIVERLANDS`, mulai Lv. `3`, `11` NPC).
+  3. **Suku Rimba — *Dusun Rimba*** (`DEEP_FOREST`, mulai Lv. `1`, `6` NPC).
+  Ketiganya memiliki gudang nyata, menebang pohon, menambang `ore_deposit` hingga habis, bertani, memasak, melebur besi, membangun rumah baru, menikah, melahirkan keturunan, dan naik tingkat kota secara mandiri.
+* **Empat Pedagang Tamu & Empat Karavan Regional:** `Pak Budi` (Penulis), `Mbah Darto` (Pandai Besi), `Bu Rini` (Pedagang Pangan), dan `Ardi` (Pengelana) bergiliran datang dengan gerobak animasi, berjalan di samping gerobak saat tiba/berangkat, berdagang otomatis dengan desa maupun kota suku lain, dan membawa **Rumor Pasar Dinamis**; sementara `4` karavan regional (`caravan_1..4`) melakukan **arbitrase harga otomatis** antar-kota.
 
 ---
 
-## 7. Deployment Otomatis ke GitHub Pages
+## 6. Alur Permainan untuk Pengamat & Deployment ke GitHub Pages
 
-Proyek ini terhubung ke repositori `https://github.com/andiarman/villager` dan situs aktif **`https://andiarman.github.io/villager/`**:
-1. Setiap *push* ke cabang `main` memicu alur kerja `.github/workflows/deploy.yml` (`npm ci` → `npm run build` → terbitkan `dist/` ke GitHub Pages).
-2. Di mode produksi, `DevPanel` (`F9`) otomatis tersembunyi, dan seluruh aset serta Web Worker (`pathfinding.worker`) dimuat melalui jalur relatif `./assets/`.
+1. **Mengamati Dunia:** Seret kanvas untuk menggeser kamera, gunakan gulir tetikus untuk *zoom* (`0.5x`–`4x`), dan klik warga desa, warga suku, atau karavan untuk mengaktifkan **Follow-Cam** (klik kanan atau geser kamera untuk melepas).
+2. **Kontrol Waktu & Panel Pengamat:** Gunakan kecepatan `Pause`, `1x`, `2x`, `3x`, atau `5x` di pojok kiri atas. Buka **Statistik & Grafik Dunia** di rel kiri untuk memantau suplai koin, indeks barang, kelahiran, pernikahan, kematian, 3 grafik SVG 30-hari, serta *Log Peristiwa Dunia*. Gunakan **Minimap** (`176×176px`) atau tekan **`M`** untuk **Peta Dunia Besar (`520×520px`)**.
+3. **Deployment Otomatis (`https://andiarman.github.io/villager/`):**
+   * Repositori: `https://github.com/andiarman/villager`
+   * Setiap *push* ke cabang `main` memicu `.github/workflows/deploy.yml` (`npm ci` → `npm run build` → menerbitkan `dist/` termasuk `dist/wasm/lembah_sim.wasm` dan *worker* ke GitHub Pages).
