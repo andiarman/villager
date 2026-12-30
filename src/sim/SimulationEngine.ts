@@ -915,68 +915,7 @@ export class SimulationEngine {
       this.timeOfDay += deltaTick / DAY_LENGTH_TICKS;
       if (this.timeOfDay >= 1) {
         this.timeOfDay -= 1;
-        this.dayCount += 1;
-        this.seasonSystem.advanceDay();
-        this.weatherSystem.onNewDay(this.seasonSystem.totalDays, this.seasonSystem.season);
-        this.tribeSystem.advanceDay(this.dayCount, this.grid.chunkSystem.worldSeed);
-        for (const k of Object.keys(this.marketSaturation)) {
-          const next = Math.max(0, (this.marketSaturation[k] ?? 0) - 6);
-          if (next === 0) delete this.marketSaturation[k];
-          else this.marketSaturation[k] = next;
-        }
-        this.runDailyForestRegeneration();
-        this.influenceSystem.decayDaily();
-        const evtOutcome = this.eventSystem.onNewDay(
-          this.seasonSystem.totalDays,
-          this.seasonSystem.season,
-          this.seasonSystem.dayOfSeason,
-          this.world.entities.length,
-          this.stockpile.bread
-        );
-        if (evtOutcome === 'FESTIVAL_CELEBRATED') {
-          this.stockpile.bread = Math.max(0, this.stockpile.bread - this.world.entities.length);
-          this.socialHappinessBonus = Math.min(25, this.socialHappinessBonus + 20);
-          this.emitSound('tier_up');
-        }
-        if (this.seasonSystem.season !== 'WINTER' && this.berryRegrowList.length > 0) {
-          let regrew = false;
-          for (let i = this.berryRegrowList.length - 1; i >= 0; i--) {
-            this.berryRegrowList[i].daysLeft -= 1;
-            if (this.berryRegrowList[i].daysLeft <= 0) {
-              const entry = this.berryRegrowList.splice(i, 1)[0];
-              const t = this.grid.getTile(entry.x, entry.y);
-              if (t && t.resource === 'berry_bush_empty') {
-                this.grid.setResource(entry.x, entry.y, 'berry_bush');
-                regrew = true;
-              }
-            }
-          }
-          if (regrew) this.gridRevision++;
-        }
-        this.runDailyDemographics();
-        if (
-          this.tribeSystem.tickDailyDemographics(
-            this.grid,
-            this.dayCount,
-            this.demographicStats,
-            (kind, text) => this.economySystem.addLog(this.dayCount, kind, text)
-          )
-        ) {
-          this.gridRevision++;
-        }
-        this.economySystem.evaluateInstant(
-          this.stockpile,
-          this.tribeSystem.tribes,
-          this.tribeSystem.regionalCaravans,
-          this.world.entities.length + this.tribeSystem.tribeVillagers.length,
-          this.countWorldTrees(),
-          this.dayCount,
-          true
-        );
-        const snap = this.getSnapshot();
-        for (const listener of this.newDayListeners) {
-          listener(snap);
-        }
+        this.runNewDay(true);
       }
     }
 
@@ -1389,11 +1328,13 @@ export class SimulationEngine {
       if (v.sickTicksRemaining <= 0) {
         v.isSick = false;
         v.sickTicksRemaining = 0;
+        v.immuneUntilDay = this.dayCount + 2;
       } else if (this.tickCount % 20 === 0) {
         for (const other of this.world.entities) {
           if (other.id === v.id || other.isSick) continue;
+          if ((other.immuneUntilDay ?? 0) > this.dayCount) continue;
           if (Math.hypot(other.position.x - v.position.x, other.position.y - v.position.y) <= 3.0) {
-            if (((this.tickCount + other.name.length) % 100) < 12) {
+            if (((this.tickCount + other.name.length) % 100) < 6) {
               other.isSick = true;
               other.sickTicksRemaining = 500;
             }
@@ -1522,10 +1463,15 @@ export class SimulationEngine {
   private runDailyDemographics(): void {
     // 1. Aging & Old Age mortality
     for (const v of [...this.world.entities]) {
+      const prevStage = v.lifeStage;
       v.ageDays += 1;
       if (v.ageDays < 12 * DAYS_PER_YEAR) v.lifeStage = 'CHILD';
       else if (v.ageDays >= 55 * DAYS_PER_YEAR) v.lifeStage = 'ELDER';
       else v.lifeStage = 'ADULT';
+
+      if (prevStage === 'CHILD' && v.lifeStage === 'ADULT') {
+        v.priorities = { ...this.guildSystem.priorities[v.guildId] };
+      }
 
       if (v.ageDays > 60 * DAYS_PER_YEAR) {
         const yearsOver = (v.ageDays - 60 * DAYS_PER_YEAR) / DAYS_PER_YEAR;
@@ -1562,8 +1508,9 @@ export class SimulationEngine {
 
     let beds = 0;
     let birthSpot: { x: number; y: number } | null = null;
-    for (const tile of this.grid.getAllTiles()) {
-      if (tile.prop === 'bed' && !tile.tribeOwnerId) {
+    this.ensureGridCache();
+    for (const tile of this.cachedBeds) {
+      if (!tile.tribeOwnerId) {
         beds++;
         if (!birthSpot) birthSpot = { x: tile.x + 0.5, y: tile.y + 0.5 };
       }
@@ -1613,7 +1560,10 @@ export class SimulationEngine {
         gather: lifeStage === 'CHILD' ? 1 : 3,
         cook: 1,
       },
-      priorities: { build: true, farm: true, gather: true, cook: false },
+      priorities:
+        lifeStage === 'CHILD'
+          ? { build: false, farm: false, gather: false, cook: false }
+          : { build: true, farm: true, gather: true, cook: false },
       hunger: 85,
       energy: 95,
       warmth: 95,
@@ -2516,15 +2466,83 @@ export class SimulationEngine {
   }
 
   private computeHappiness(): number {
+    this.ensureGridCache();
     let beds = 0;
-    for (const tile of this.grid.getAllTiles()) {
-      if (tile.prop === 'bed') beds++;
+    for (const tile of this.cachedBeds) {
+      if (!tile.tribeOwnerId) beds++;
     }
     const villagerCount = Math.max(1, this.world.entities.length);
     const bedScore = Math.min(40, Math.round((beds / villagerCount) * 40));
     const foodScore = Math.min(35, this.stockpile.bread * 7 + this.stockpile.wheat * 2);
     const hallBonus = this.hasCovenantHall() ? 15 : 0;
     return Math.min(100, 25 + bedScore + foodScore + this.socialHappinessBonus + hallBonus);
+  }
+
+  private runNewDay(fireListeners: boolean): void {
+    this.dayCount += 1;
+    this.seasonSystem.advanceDay();
+    this.weatherSystem.onNewDay(this.seasonSystem.totalDays, this.seasonSystem.season);
+    this.tribeSystem.advanceDay(this.dayCount, this.grid.chunkSystem.worldSeed);
+    for (const k of Object.keys(this.marketSaturation)) {
+      const next = Math.max(0, (this.marketSaturation[k] ?? 0) - 6);
+      if (next === 0) delete this.marketSaturation[k];
+      else this.marketSaturation[k] = next;
+    }
+    this.runDailyForestRegeneration();
+    this.influenceSystem.decayDaily();
+    const evtOutcome = this.eventSystem.onNewDay(
+      this.seasonSystem.totalDays,
+      this.seasonSystem.season,
+      this.seasonSystem.dayOfSeason,
+      this.world.entities.length,
+      this.stockpile.bread
+    );
+    if (evtOutcome === 'FESTIVAL_CELEBRATED') {
+      this.stockpile.bread = Math.max(0, this.stockpile.bread - this.world.entities.length);
+      this.socialHappinessBonus = Math.min(25, this.socialHappinessBonus + 20);
+      if (fireListeners) this.emitSound('tier_up');
+    }
+    if (this.seasonSystem.season !== 'WINTER' && this.berryRegrowList.length > 0) {
+      let regrew = false;
+      for (let i = this.berryRegrowList.length - 1; i >= 0; i--) {
+        this.berryRegrowList[i].daysLeft -= 1;
+        if (this.berryRegrowList[i].daysLeft <= 0) {
+          const entry = this.berryRegrowList.splice(i, 1)[0];
+          const t = this.grid.getTile(entry.x, entry.y);
+          if (t && t.resource === 'berry_bush_empty') {
+            this.grid.setResource(entry.x, entry.y, 'berry_bush');
+            regrew = true;
+          }
+        }
+      }
+      if (regrew) this.gridRevision++;
+    }
+    this.runDailyDemographics();
+    if (
+      this.tribeSystem.tickDailyDemographics(
+        this.grid,
+        this.dayCount,
+        this.demographicStats,
+        (kind, text) => this.economySystem.addLog(this.dayCount, kind, text)
+      )
+    ) {
+      this.gridRevision++;
+    }
+    this.economySystem.evaluateInstant(
+      this.stockpile,
+      this.tribeSystem.tribes,
+      this.tribeSystem.regionalCaravans,
+      this.world.entities.length + this.tribeSystem.tribeVillagers.length,
+      this.countWorldTrees(),
+      this.dayCount,
+      true
+    );
+    if (fireListeners) {
+      const snap = this.getSnapshot();
+      for (const listener of this.newDayListeners) {
+        listener(snap);
+      }
+    }
   }
 
   public simulateOfflineCatchUp(elapsedMs: number): number {
@@ -2551,68 +2569,23 @@ export class SimulationEngine {
     this.timeOfDay += dt / DAY_LENGTH_TICKS;
     if (this.timeOfDay >= 1) {
       this.timeOfDay -= 1;
-      this.dayCount += 1;
-      this.seasonSystem.advanceDay();
-      this.weatherSystem.onNewDay(this.seasonSystem.totalDays, this.seasonSystem.season);
-      this.runDailyForestRegeneration();
-      this.influenceSystem.decayDaily();
-      this.runDailyDemographics();
-      this.tribeSystem.tickDailyDemographics(
-        this.grid,
-        this.dayCount,
-        this.demographicStats,
-        (kind, text) => this.economySystem.addLog(this.dayCount, kind, text)
-      );
-      this.economySystem.evaluateInstant(
-        this.stockpile,
-        this.tribeSystem.tribes,
-        this.tribeSystem.regionalCaravans,
-        this.world.entities.length + this.tribeSystem.tribeVillagers.length,
-        this.countWorldTrees(),
-        this.dayCount,
-        true
-      );
+      this.runNewDay(false);
     }
+    this.weatherSystem.tick(dt, this.seasonSystem.season);
     this.tribeSystem.tickRegionalCaravans(this.grid, dt);
-    if (this.tickCount % 120 === 0) {
-      this.mayorSystem.tick({
-        grid: this.grid,
-        fogSystem: this.fogSystem,
-        influenceSystem: this.influenceSystem,
-        taskManager: this.taskManager,
-        stockpile: this.stockpile,
-        villagers: this.world.entities,
-        rooms: this.roomSystem.getRooms(),
-        tierStatus: this.progressionSystem.evaluateTierStatus(
-          this.villageTier,
-          this.roomSystem.getRooms(),
-          this.world.entities,
-          this.stockpile,
-          this.computeHappiness(),
-          this.hasPinnacleBuilding()
-        ),
-        outposts: this.outpostSystem.exportOutposts(),
-        merchantPhase: this.merchantSystem.phase,
-        tradeOffers: this.merchantSystem.getOffers(
-          this.tribeSystem,
-          this.marketSaturation,
-          this.economySystem.inflationRate
-        ),
-        tribes: this.tribeSystem.tribes,
-        dayCount: this.dayCount,
-        queueTool: (mode, x, y) => this.applyToolAtTile(mode, x, y),
-        upgradeTier: () => this.upgradeVillageTier(),
-        executeTrade: (offerId) => this.executeTrade(offerId),
-        sendTribute: (tribeId) => this.sendTribeTribute(tribeId),
-        addWorldLog: (kind: WorldLogKind, text: string) =>
-          this.economySystem.addLog(this.dayCount, kind, text),
-      });
+    // Macro village sustain during offline catch-up without queuing Mayor tasks (since async worker isn't stepping)
+    if (this.tickCount % 60 === 0 && this.world.entities.length > 0) {
+      if (this.stockpile.bread < this.world.entities.length * 3) {
+        this.stockpile.bread += 1;
+      }
+      if (this.stockpile.wood < 40) {
+        this.stockpile.wood += 1;
+      }
     }
     const list = [...this.world.entities];
     for (const v of list) {
-      this.updateVillagerNeeds(v, dt);
       if (this.world.entities.includes(v)) {
-        this.updateVillagerAI(v, dt, this.tickCount % 5 === 0);
+        this.updateVillagerNeeds(v, dt);
       }
     }
   }
@@ -2669,6 +2642,8 @@ export class SimulationEngine {
 
   public importState(saved: SerializedSimState): boolean {
     if (saved.version !== 1 && saved.version !== 2) return false;
+    this.taskManager.clearAll();
+    this.taskPathFailCounts.clear();
 
     this.tickCount = saved.tickCount;
     this.dayCount = saved.dayCount ?? 1;

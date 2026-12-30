@@ -22,7 +22,6 @@ import type {
   TierStatus,
   ToolMode,
   TradeOffer,
-  TribeId,
   TribeState,
   TribeVillager,
   ActiveRumor,
@@ -35,7 +34,7 @@ import type {
 import { saveManager, type SaveSlotId, type SaveSlotMeta } from '../storage/SaveManager';
 import { TEXTS, type LangCode } from '../ui/i18n';
 
-export type SidePanelType = 'none' | 'build' | 'jobs' | 'trade' | 'diplomacy' | 'settings' | 'tier';
+export type SidePanelType = 'none' | 'trade' | 'diplomacy' | 'settings' | 'tier';
 
 interface GameUIState {
   tick: number;
@@ -130,28 +129,14 @@ interface GameUIState {
   setSpeed: (speed: SimSpeed) => void;
   toggleGrid: () => void;
   toggleProximityHide: () => void;
-  setActiveTool: (mode: ToolMode) => void;
   togglePanel: (panel: Exclude<SidePanelType, 'none'>) => void;
   closePanel: () => void;
-  setVillagerPriority: (villagerId: string, category: JobCategory, enabled: boolean) => void;
-  setGuildPriority: (guildId: GuildId, category: JobCategory, enabled: boolean) => void;
-  setVillagerGuild: (villagerId: string, guildId: GuildId) => void;
-  setVillagerOutpost: (villagerId: string, outpostId: string | null) => void;
-  setAutoMaintain: (enabled: boolean) => void;
-  toggleObserverMode: () => void;
   setObserverPanelOpen: (open: boolean) => void;
   setFollowTarget: (target: FollowTarget) => void;
   reviveColonyPioneers: () => void;
-  queueCookBread: () => void;
-  queueSmeltIron: () => void;
-  queueCraftTool: () => void;
-  upgradeVillageTier: () => void;
   resolveVillageEvent: (accept: boolean) => void;
   dismissRuinNotification: () => void;
   dismissHudNotice: () => void;
-  executeTrade: (offerId: string) => void;
-  sendTribeTribute: (tribeId: TribeId) => void;
-  executeTribeTrade: (tribeId: TribeId, offerId: string) => void;
   toggleLang: () => void;
   toggleHideUI: () => void;
   refreshSaveSlots: () => Promise<void>;
@@ -363,17 +348,6 @@ export const useGameStore = create<GameUIState>((set, get) => ({
     });
   },
 
-  toggleObserverMode: () => {
-    const next = !get().observerMode;
-    get().engine?.setObserverMode(next);
-    set((state) => ({
-      observerMode: next,
-      observerPanelOpen: next ? true : false,
-      openPanel: next && state.openPanel === 'build' ? 'none' : state.openPanel,
-      activeTool: next ? 'none' : state.activeTool,
-    }));
-  },
-
   setObserverPanelOpen: (open) => {
     set({ observerPanelOpen: open });
   },
@@ -408,12 +382,6 @@ export const useGameStore = create<GameUIState>((set, get) => ({
     set((state) => ({ proximityHide: !state.proximityHide }));
   },
 
-  setActiveTool: (mode) => {
-    set((state) => ({
-      activeTool: state.activeTool === mode ? 'none' : mode,
-    }));
-  },
-
   togglePanel: (panel) => {
     set((state) => ({
       openPanel: state.openPanel === panel ? 'none' : panel,
@@ -425,38 +393,6 @@ export const useGameStore = create<GameUIState>((set, get) => ({
     set({ openPanel: 'none', saveStatus: null });
   },
 
-  setVillagerPriority: (villagerId, category, enabled) => {
-    get().engine?.setVillagerPriority(villagerId, category, enabled);
-  },
-  setGuildPriority: (guildId, category, enabled) => {
-    get().engine?.setGuildPriority(guildId, category, enabled);
-  },
-  setVillagerGuild: (villagerId, guildId) => {
-    get().engine?.setVillagerGuild(villagerId, guildId);
-  },
-  setVillagerOutpost: (villagerId, outpostId) => {
-    get().engine?.setVillagerOutpost(villagerId, outpostId);
-  },
-  setAutoMaintain: (enabled) => {
-    get().engine?.setAutoMaintain(enabled);
-  },
-
-  queueCookBread: () => {
-    get().engine?.queueCookBread();
-  },
-
-  queueSmeltIron: () => {
-    get().engine?.queueSmeltIron();
-  },
-
-  queueCraftTool: () => {
-    get().engine?.queueCraftTool();
-  },
-
-  upgradeVillageTier: () => {
-    get().engine?.upgradeVillageTier();
-  },
-
   resolveVillageEvent: (accept) => {
     get().engine?.resolveVillageEvent(accept);
   },
@@ -466,16 +402,6 @@ export const useGameStore = create<GameUIState>((set, get) => ({
   },
   dismissHudNotice: () => {
     get().engine?.dismissHudNotice();
-  },
-
-  executeTrade: (offerId) => {
-    get().engine?.executeTrade(offerId);
-  },
-  sendTribeTribute: (tribeId) => {
-    get().engine?.sendTribeTribute(tribeId);
-  },
-  executeTribeTrade: (tribeId, offerId) => {
-    get().engine?.executeTribeTrade(tribeId, offerId);
   },
 
   toggleLang: () => {

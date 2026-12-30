@@ -1011,6 +1011,7 @@ export class ColonyRenderer {
   }
 
   private redrawVisibleFog(minCx: number, maxCx: number, minCy: number, maxCy: number): void {
+    if (this.engine.fogSystem.allRevealed) return;
     for (let cy = minCy; cy <= maxCy; cy++) {
       for (let cx = minCx; cx <= maxCx; cx++) {
         const entry = this.chunkCache.get(chunkKey(cx, cy));
@@ -1999,8 +2000,10 @@ export class ColonyRenderer {
     if (!this.textures) return;
     const walkFrame = Math.floor(this.elapsedRenderMs / 160) % 4;
     const activeIds = new Set<string>();
+    const aliveIds = new Set<string>();
 
     for (const npc of this.engine.tribeSystem.tribeVillagers) {
+      aliveIds.add(npc.id);
       const cx = Math.floor(npc.x / CHUNK_SIZE);
       const cy = Math.floor(npc.y / CHUNK_SIZE);
       const chunk = this.chunkCache.get(`${cx},${cy}`);
@@ -2084,7 +2087,12 @@ export class ColonyRenderer {
     }
 
     for (const [id, vis] of this.tribeNpcVisuals.entries()) {
-      if (!activeIds.has(id)) {
+      if (!aliveIds.has(id)) {
+        vis.sprite.destroy();
+        vis.carry.destroy();
+        vis.emote.destroy();
+        this.tribeNpcVisuals.delete(id);
+      } else if (!activeIds.has(id)) {
         vis.sprite.visible = false;
         vis.carry.visible = false;
         vis.emote.visible = false;

@@ -155,6 +155,10 @@ export class TaskManager {
     this.tasks.delete(taskId);
   }
 
+  public clearAll(): void {
+    this.tasks.clear();
+  }
+
   public getAllTasks(): readonly TaskItem[] {
     return Array.from(this.tasks.values());
   }

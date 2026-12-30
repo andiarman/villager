@@ -30,9 +30,7 @@ export function TradePanel() {
   const tradeOffers = useGameStore((s) => s.tradeOffers);
   const activeRumor = useGameStore((s) => s.activeRumor);
   const tribes = useGameStore((s) => s.tribes);
-  const stockpile = useGameStore((s) => s.stockpile);
   const lang = useGameStore((s) => s.lang);
-  const executeTrade = useGameStore((s) => s.executeTrade);
   const closePanel = useGameStore((s) => s.closePanel);
 
   const t = TEXTS[lang];
@@ -103,44 +101,35 @@ export function TradePanel() {
       </div>
 
       <div className="trade-list">
-        {tradeOffers.map((offer) => {
-          const canAfford = stockpile[offer.giveResource] >= offer.giveAmount;
-          return (
-            <div key={offer.id} className="trade-row">
-              {offer.specialAction === 'TRAIN_ALL_SKILLS' ? (
-                <span className="trade-offer-flow">
-                  <PixelIcon name="coins" size={16} />
-                  <span>{t.trainingBook}</span>
-                </span>
-              ) : (
-                <span className="trade-offer-flow">
-                  <PixelIcon name={RESOURCE_ICON[offer.giveResource]} size={16} />
-                  <span>{offer.giveAmount}</span>
-                  <span>→</span>
-                  <PixelIcon name={RESOURCE_ICON[offer.receiveResource]} size={16} />
-                  <span>{offer.receiveAmount}</span>
-                  {offer.priceTrend === 'up' && (
-                    <span title={t.priceUpHint} style={{ color: '#2d6a2e', fontWeight: 700, fontSize: 11 }}>
-                      ▲
-                    </span>
-                  )}
-                  {offer.priceTrend === 'down' && (
-                    <span title={t.priceDownHint} style={{ color: '#b83b28', fontWeight: 700, fontSize: 11 }}>
-                      ▼
-                    </span>
-                  )}
-                </span>
-              )}
-              <PixelButton
-                className="trade-btn"
-                disabled={!isParked || !canAfford}
-                onClick={() => executeTrade(offer.id)}
-              >
-                Tukar
-              </PixelButton>
-            </div>
-          );
-        })}
+        {tradeOffers.map((offer) => (
+          <div key={offer.id} className="trade-row">
+            {offer.specialAction === 'TRAIN_ALL_SKILLS' ? (
+              <span className="trade-offer-flow">
+                <PixelIcon name="coins" size={16} />
+                <span>{t.trainingBook}</span>
+              </span>
+            ) : (
+              <span className="trade-offer-flow">
+                <PixelIcon name={RESOURCE_ICON[offer.giveResource]} size={16} />
+                <span>{offer.giveAmount}</span>
+                <span>→</span>
+                <PixelIcon name={RESOURCE_ICON[offer.receiveResource]} size={16} />
+                <span>{offer.receiveAmount}</span>
+                {offer.priceTrend === 'up' && (
+                  <span title={t.priceUpHint} style={{ color: '#2d6a2e', fontWeight: 700, fontSize: 11 }}>
+                    ▲
+                  </span>
+                )}
+                {offer.priceTrend === 'down' && (
+                  <span title={t.priceDownHint} style={{ color: '#b83b28', fontWeight: 700, fontSize: 11 }}>
+                    ▼
+                  </span>
+                )}
+              </span>
+            )}
+            <span style={{ fontSize: 11, opacity: 0.72 }}>Auto</span>
+          </div>
+        ))}
       </div>
     </PixelPanel>
   );

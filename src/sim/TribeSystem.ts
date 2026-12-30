@@ -432,20 +432,20 @@ export class TribeSystem {
         }
         if (!nearMap[tribe.id]) {
           if (tribe.id === 'penempa') {
-            tribe.stockpile.ore += 1;
-            if (tribe.stockpile.ore >= 2) {
+            if (tribe.stockpile.ore < 70) tribe.stockpile.ore += 1;
+            if (tribe.stockpile.ore >= 2 && tribe.stockpile.ironIngot < 55) {
               tribe.stockpile.ore -= 2;
               tribe.stockpile.ironIngot += 1;
             }
           } else if (tribe.id === 'hilir') {
-            tribe.stockpile.wheat += 2;
-            if (tribe.stockpile.wheat >= 2) {
+            if (tribe.stockpile.wheat < 90) tribe.stockpile.wheat += 2;
+            if (tribe.stockpile.wheat >= 2 && tribe.stockpile.bread < 110) {
               tribe.stockpile.wheat -= 2;
               tribe.stockpile.bread += 2;
             }
           } else {
-            tribe.stockpile.wood += 2;
-            tribe.stockpile.bread += 1;
+            if (tribe.stockpile.wood < 110) tribe.stockpile.wood += 2;
+            if (tribe.stockpile.bread < 90) tribe.stockpile.bread += 1;
           }
         }
       }
@@ -1322,6 +1322,11 @@ export class TribeSystem {
 
     if (toRemove.size > 0) {
       this.tribeVillagers = this.tribeVillagers.filter((v) => !toRemove.has(v.id));
+      for (const survivor of this.tribeVillagers) {
+        if (survivor.spouseId && toRemove.has(survivor.spouseId)) {
+          survivor.spouseId = null;
+        }
+      }
     }
 
     // Per-tribe births & plague (soft cap 50 per tribe = 150 total)

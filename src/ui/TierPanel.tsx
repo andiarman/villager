@@ -6,7 +6,6 @@ import { TEXTS } from './i18n';
 export function TierPanel() {
   const tierStatus = useGameStore((s) => s.tierStatus);
   const lang = useGameStore((s) => s.lang);
-  const upgradeVillageTier = useGameStore((s) => s.upgradeVillageTier);
   const closePanel = useGameStore((s) => s.closePanel);
 
   const t = TEXTS[lang];
@@ -45,16 +44,9 @@ export function TierPanel() {
               </div>
             ))}
           </div>
-          <PixelButton
-            className="clear-tool-btn"
-            disabled={!tierStatus.canUpgrade}
-            onClick={upgradeVillageTier}
-          >
-            <PixelIcon name="crown" size={14} />
-            <span>
-              {t.upgradeTier} ({tierStatus.upgradeCostCoins} {t.coins})
-            </span>
-          </PixelButton>
+          <div className="trade-status-banner" style={{ fontSize: 11 }}>
+            {t.upgradeTier}: {tierStatus.upgradeCostCoins} {t.coins} (Otomatis)
+          </div>
         </>
       ) : (
         <div className="trade-status-banner">{t.maxTier}</div>

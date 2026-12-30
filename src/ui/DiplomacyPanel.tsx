@@ -53,14 +53,10 @@ function getConditionLabel(
 export function DiplomacyPanel() {
   const tribes = useGameStore((s) => s.tribes);
   const tribeVillagers = useGameStore((s) => s.tribeVillagers);
-  const dayCount = useGameStore((s) => s.dayCount);
   const inflationRate = useGameStore((s) => s.inflationRate);
   const engine = useGameStore((s) => s.engine);
   const cameraCenterer = useGameStore((s) => s.cameraCenterer);
-  const stockpile = useGameStore((s) => s.stockpile);
   const lang = useGameStore((s) => s.lang);
-  const sendTribeTribute = useGameStore((s) => s.sendTribeTribute);
-  const executeTribeTrade = useGameStore((s) => s.executeTribeTrade);
   const closePanel = useGameStore((s) => s.closePanel);
 
   const t = TEXTS[lang];
@@ -70,12 +66,6 @@ export function DiplomacyPanel() {
     if (rep >= 25) return t.relFriendly;
     if (rep < -20) return t.relHostile;
     return t.relNeutral;
-  };
-
-  const getTributeHint = (id: TribeId): string => {
-    if (id === 'rimba') return t.tributeRimba;
-    if (id === 'penempa') return t.tributePenempa;
-    return t.tributeHilir;
   };
 
   const getScaleLabel = (id: TribeId): string => {
@@ -123,7 +113,6 @@ export function DiplomacyPanel() {
           }
 
           const repPct = Math.round(((tribe.reputation + 100) / 200) * 100);
-          const onCooldown = dayCount < tribe.tributeCooldownUntilDay;
           const offers = engine ? engine.tribeSystem.getTribeOffers(tribe.id, inflationRate) : [];
 
           return (
@@ -182,48 +171,28 @@ export function DiplomacyPanel() {
 
               <div style={{ display: 'flex', gap: 6 }}>
                 <PixelButton
-                  disabled={onCooldown}
-                  title={getTributeHint(tribe.id)}
-                  onClick={() => sendTribeTribute(tribe.id)}
-                >
-                  <span>
-                    {onCooldown
-                      ? `${t.tributeCooldown} (${tribe.tributeCooldownUntilDay - dayCount}h)`
-                      : `${t.sendTribute} (${getTributeHint(tribe.id)})`}
-                  </span>
-                </PixelButton>
-
-                <PixelButton
                   title={t.focusTribe}
                   onClick={() => cameraCenterer?.(tribe.homeTile.x, tribe.homeTile.y)}
                 >
                   <PixelIcon name="explore" size={14} />
+                  <span>{t.focusTribe}</span>
                 </PixelButton>
               </div>
 
               {tribe.reputation >= 25 && offers.length > 0 && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 }}>
-                  {offers.map((offer) => {
-                    const canAfford = stockpile[offer.giveResource] >= offer.giveAmount;
-                    return (
-                      <div key={offer.id} className="trade-row">
-                        <span className="trade-offer-flow">
-                          <PixelIcon name={RESOURCE_ICON[offer.giveResource]} size={14} />
-                          <span>{offer.giveAmount}</span>
-                          <span>→</span>
-                          <PixelIcon name={RESOURCE_ICON[offer.receiveResource]} size={14} />
-                          <span>{offer.receiveAmount}</span>
-                        </span>
-                        <PixelButton
-                          className="trade-btn"
-                          disabled={!canAfford}
-                          onClick={() => executeTribeTrade(tribe.id, offer.id)}
-                        >
-                          {t.tradeBtn}
-                        </PixelButton>
-                      </div>
-                    );
-                  })}
+                  {offers.map((offer) => (
+                    <div key={offer.id} className="trade-row">
+                      <span className="trade-offer-flow">
+                        <PixelIcon name={RESOURCE_ICON[offer.giveResource]} size={14} />
+                        <span>{offer.giveAmount}</span>
+                        <span>→</span>
+                        <PixelIcon name={RESOURCE_ICON[offer.receiveResource]} size={14} />
+                        <span>{offer.receiveAmount}</span>
+                      </span>
+                      <span style={{ fontSize: 11, opacity: 0.72 }}>Auto</span>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>

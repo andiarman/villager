@@ -88,7 +88,13 @@ export function App() {
     const onBeforeUnload = () => {
       void saveManager.saveSlot('autosave', engine.exportState()).catch(() => {});
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void saveManager.saveSlot('autosave', engine.exportState()).catch(() => {});
+      }
+    };
     window.addEventListener('beforeunload', onBeforeUnload);
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       renderer.setHoverRoomListener(null);
@@ -96,6 +102,7 @@ export function App() {
       renderer.setPortraitsReadyListener(null);
       window.removeEventListener('pointerdown', unlockAudio);
       window.removeEventListener('beforeunload', onBeforeUnload);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.clearInterval(autoSaveTimer);
       unbindNewDay();
       unbindAmbient();

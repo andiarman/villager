@@ -316,6 +316,7 @@ export interface VillagerEntity {
   lifeStage: LifeStage;
   isSick: boolean;
   sickTicksRemaining: number;
+  immuneUntilDay?: number;
   spouseId?: string | null;
   hasIronTool: boolean;
   toolDurability: number; // 0..150
