@@ -56,6 +56,7 @@ export interface TileCell {
   structure: StructureType;
   resource: ResourceType;
   prop: PropType;
+  resourceAmount?: number;
   bedOwnerId?: string | null;
   tribeOwnerId?: TribeId | null;
 }
@@ -95,6 +96,7 @@ export type TaskType =
   | 'build_watermill'
   | 'build_covenant_hall'
   | 'plant_wheat'
+  | 'plant_tree'
   | 'cook_bread'
   | 'SMELT_IRON'
   | 'CRAFT_TOOL'
@@ -370,8 +372,32 @@ export type SeasonType = 'SPRING' | 'SUMMER' | 'AUTUMN' | 'WINTER';
 export type ExtremeWeatherType = 'HEAVY_STORM' | 'HEATWAVE' | 'GALE' | 'BLIZZARD';
 export type WeatherType = 'CLEAR' | 'LIGHT_RAIN' | 'LIGHT_SNOW' | ExtremeWeatherType;
 
-export type SimSpeed = 0 | 1 | 2 | 3;
+export type SimSpeed = 0 | 1 | 2 | 3 | 5;
 export const TICKS_PER_DAY = 2400;
+
+export type WorldLogKind = 'depletion' | 'inflation' | 'build' | 'diplomacy' | 'expedition';
+
+export interface WorldLogEntry {
+  readonly id: number;
+  readonly day: number;
+  readonly kind: WorldLogKind;
+  readonly text: string;
+}
+
+export interface EconomyHistoryPoint {
+  readonly day: number;
+  readonly totalPopulation: number;
+  readonly totalTrees: number;
+  readonly inflationRate: number;
+  readonly globalMoneySupply: number;
+  readonly globalGoodsIndex: number;
+}
+
+export type FollowTarget =
+  | { kind: 'villager'; id: string; label: string }
+  | { kind: 'tribe_villager'; id: string; label: string }
+  | { kind: 'caravan'; id: string; label: string }
+  | null;
 
 export type SimSoundEvent = 'chop' | 'mine' | 'build' | 'cook' | 'coin' | 'recruit' | 'tier_up';
 
@@ -420,8 +446,15 @@ export interface SimSnapshot {
   } | null;
   furnacesLit: boolean;
   autoMaintainEnabled: boolean;
+  observerMode: boolean;
   covenantCompleted: boolean;
   ruinsExploredCount: number;
+  inflationRate: number;
+  globalMoneySupply: number;
+  globalGoodsIndex: number;
+  totalWorldTrees: number;
+  economyHistory: readonly EconomyHistoryPoint[];
+  worldLog: readonly WorldLogEntry[];
   tribes: readonly TribeState[];
   tribeVillagers: readonly TribeVillager[];
   tribeCouriers: readonly TribeCourier[];
@@ -452,7 +485,11 @@ export interface SerializedSimState {
   cooldownDaysRemaining: number;
   winterFuelTicks?: number;
   autoMaintainEnabled?: boolean;
+  observerMode?: boolean;
   marketSaturation?: Record<string, number>;
+  inflationRate?: number;
+  economyHistory?: readonly EconomyHistoryPoint[];
+  worldLog?: readonly WorldLogEntry[];
   covenantCompleted?: boolean;
   ruinsExploredCount?: number;
   tribes?: readonly TribeState[];

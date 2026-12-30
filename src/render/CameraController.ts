@@ -15,6 +15,7 @@ export class CameraController {
   private isDragging = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
+  private onManualInteract?: () => void;
 
   private readonly onPointerDownBound: (e: PointerEvent) => void;
   private readonly onPointerMoveBound: (e: PointerEvent) => void;
@@ -44,12 +45,34 @@ export class CameraController {
     this.applyTransform();
   }
 
+  public smoothFollowTile(
+    tileX: number,
+    tileY: number,
+    viewportWidth: number,
+    viewportHeight: number
+  ): void {
+    const worldX = tileX * TILE_SIZE;
+    const worldY = tileY * TILE_SIZE;
+    const targetPanX = viewportWidth / 2 - worldX * this.zoom;
+    const targetPanY = viewportHeight / 2 - worldY * this.zoom;
+    this.panX += (targetPanX - this.panX) * 0.16;
+    this.panY += (targetPanY - this.panY) * 0.16;
+    this.applyTransform();
+  }
+
+  public setOnManualInteract(cb: (() => void) | undefined): void {
+    this.onManualInteract = cb;
+  }
+
   public setLeftDragPanEnabled(enabled: boolean): void {
     this.leftDragPanEnabled = enabled;
     this.domElement.style.cursor = enabled ? 'grab' : 'crosshair';
   }
 
   private onPointerDown(e: PointerEvent): void {
+    if (e.button === 2) {
+      this.onManualInteract?.();
+    }
     const isLeftAllowed = e.button === 0 && this.leftDragPanEnabled;
     if (!isLeftAllowed && e.button !== 1 && e.button !== 2) return;
     this.isDragging = true;
@@ -62,6 +85,9 @@ export class CameraController {
     if (!this.isDragging) return;
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
+    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+      this.onManualInteract?.();
+    }
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
 

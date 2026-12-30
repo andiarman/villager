@@ -96,11 +96,36 @@ export class GridSystem {
     hit.chunk.isDirty = true;
   }
 
-  public setResource(x: number, y: number, resource: ResourceType): void {
+  public setResource(x: number, y: number, resource: ResourceType, resourceAmount?: number): void {
     const hit = this.getTileAndChunk(x, y);
-    if (!hit || hit.tile.resource === resource) return;
+    if (!hit) return;
+    if (hit.tile.resource === resource && resourceAmount === undefined) return;
     hit.tile.resource = resource;
+    hit.tile.resourceAmount = resourceAmount;
     hit.chunk.isDirty = true;
+  }
+
+  public depleteResource(
+    x: number,
+    y: number,
+    amount = 1
+  ): { depleted: boolean; remaining: number; resourceType: ResourceType } {
+    const hit = this.getTileAndChunk(x, y);
+    if (!hit) return { depleted: false, remaining: 0, resourceType: 'none' };
+    const rType = hit.tile.resource;
+    if (rType !== 'ore_deposit' && rType !== 'cinder_deposit') {
+      return { depleted: false, remaining: 0, resourceType: rType };
+    }
+    const current = hit.tile.resourceAmount ?? (rType === 'cinder_deposit' ? 12 : 20);
+    const next = Math.max(0, current - amount);
+    hit.tile.resourceAmount = next;
+    if (next <= 0) {
+      hit.tile.resource = 'none';
+      hit.chunk.isDirty = true;
+      return { depleted: true, remaining: 0, resourceType: rType };
+    }
+    hit.chunk.isDirty = true;
+    return { depleted: false, remaining: next, resourceType: rType };
   }
 
   public setProp(x: number, y: number, prop: PropType): void {

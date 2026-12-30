@@ -178,16 +178,15 @@ export class MerchantSystem {
 
   public getOffers(
     tribeSystem?: TribeSystem,
-    marketSaturation?: Record<string, number>
+    marketSaturation?: Record<string, number>,
+    inflationRate = 1.0
   ): readonly TradeOffer[] {
     const base = MERCHANT_OFFERS[this.activeMerchantId];
-    if (!tribeSystem) return base;
-
-    const hilirCropFail = tribeSystem.getTribe('hilir')?.activeCondition === 'CROP_FAILURE';
-    const penempaWoodShort = tribeSystem.getTribe('penempa')?.activeCondition === 'WOOD_SHORTAGE';
-    const penempaOreBoom = tribeSystem.getTribe('penempa')?.activeCondition === 'ORE_BOOM';
-    const penempaAlly = tribeSystem.isAllied('penempa');
-    const hilirAlly = tribeSystem.isAllied('hilir');
+    const hilirCropFail = tribeSystem?.getTribe('hilir')?.activeCondition === 'CROP_FAILURE';
+    const penempaWoodShort = tribeSystem?.getTribe('penempa')?.activeCondition === 'WOOD_SHORTAGE';
+    const penempaOreBoom = tribeSystem?.getTribe('penempa')?.activeCondition === 'ORE_BOOM';
+    const penempaAlly = tribeSystem?.isAllied('penempa') ?? false;
+    const hilirAlly = tribeSystem?.isAllied('hilir') ?? false;
 
     return base.map((o) => {
       let giveAmount = o.giveAmount;
@@ -223,6 +222,20 @@ export class MerchantSystem {
           if (adjusted < receiveAmount) {
             receiveAmount = adjusted;
             if (priceTrend === 'normal') priceTrend = 'down';
+          }
+        }
+      }
+
+      if (Math.abs(inflationRate - 1.0) >= 0.04) {
+        if (o.giveResource === 'coins') {
+          giveAmount = Math.max(1, Math.round(giveAmount * inflationRate));
+          if (priceTrend === 'normal') {
+            priceTrend = inflationRate >= 1.12 ? 'up' : inflationRate <= 0.88 ? 'down' : 'normal';
+          }
+        } else if (o.receiveResource === 'coins' && !o.specialAction) {
+          receiveAmount = Math.max(1, Math.round(receiveAmount * inflationRate));
+          if (priceTrend === 'normal') {
+            priceTrend = inflationRate >= 1.12 ? 'up' : inflationRate <= 0.88 ? 'down' : 'normal';
           }
         }
       }

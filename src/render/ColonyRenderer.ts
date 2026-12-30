@@ -21,6 +21,7 @@ import type {
   WeatherType,
 } from '../sim/types';
 import { CameraController } from './CameraController';
+import { useGameStore } from '../store/useGameStore';
 import { lerpRgbColor, SEASON_PALETTES } from './palette';
 import { createColonyTextures, type ColonyTextures } from './PixelArtFactory';
 
@@ -314,6 +315,11 @@ export class ColonyRenderer {
 
     this.camera = new CameraController(this.worldContainer, app.canvas);
     this.camera.centerOnTile(28, 31, this.hostElement.clientWidth, this.hostElement.clientHeight);
+    this.camera.setOnManualInteract(() => {
+      if (useGameStore.getState().followTarget) {
+        useGameStore.getState().setFollowTarget(null);
+      }
+    });
 
     this.syncVisibleChunks(0, 0);
     this.syncVillagerEntities();
@@ -328,6 +334,40 @@ export class ColonyRenderer {
     app.ticker.add((ticker) => {
       this.engine.step(ticker.deltaMS);
       const snap = this.engine.getSnapshot();
+      const follow = useGameStore.getState().followTarget;
+      if (follow && this.camera) {
+        let fx: number | null = null;
+        let fy: number | null = null;
+        if (follow.kind === 'villager') {
+          const v = snap.villagers.find((item) => item.id === follow.id);
+          if (v) {
+            fx = v.position.x;
+            fy = v.position.y;
+          }
+        } else if (follow.kind === 'tribe_villager') {
+          const tv = snap.tribeVillagers.find((item) => item.id === follow.id);
+          if (tv) {
+            fx = tv.x;
+            fy = tv.y;
+          }
+        } else if (follow.kind === 'caravan') {
+          const rc = snap.regionalCaravans.find((item) => item.id === follow.id);
+          if (rc) {
+            fx = rc.x;
+            fy = rc.y;
+          }
+        }
+        if (fx !== null && fy !== null) {
+          this.camera.smoothFollowTile(
+            fx,
+            fy,
+            this.hostElement.clientWidth,
+            this.hostElement.clientHeight
+          );
+        } else {
+          useGameStore.getState().setFollowTarget(null);
+        }
+      }
       this.syncVisibleChunks(snap.gridRevision, snap.fogRevision);
       this.elapsedRenderMs += ticker.deltaMS;
       this.syncVillagerEntities();
@@ -426,6 +466,38 @@ export class ColonyRenderer {
     this.pointerDownPos = null;
 
     if (this.toolMode === 'none' && dist <= 5) {
+      if (this.app) {
+        const rect = this.app.canvas.getBoundingClientRect();
+        const wx =
+          (e.clientX - rect.left - this.worldContainer.position.x) /
+          (this.worldContainer.scale.x * TILE_SIZE);
+        const wy =
+          (e.clientY - rect.top - this.worldContainer.position.y) /
+          (this.worldContainer.scale.y * TILE_SIZE);
+        const snap = this.engine.getSnapshot();
+        for (const v of snap.villagers) {
+          if (Math.hypot(v.position.x - wx, v.position.y - wy) <= 1.25) {
+            useGameStore.getState().setFollowTarget({ kind: 'villager', id: v.id, label: v.name });
+            return;
+          }
+        }
+        for (const tv of snap.tribeVillagers) {
+          if (Math.hypot(tv.x - wx, tv.y - wy) <= 1.25) {
+            useGameStore
+              .getState()
+              .setFollowTarget({ kind: 'tribe_villager', id: tv.id, label: tv.name });
+            return;
+          }
+        }
+        for (const rc of snap.regionalCaravans) {
+          if (Math.hypot(rc.x - wx, rc.y - wy) <= 1.5) {
+            useGameStore
+              .getState()
+              .setFollowTarget({ kind: 'caravan', id: rc.id, label: `Karavan ${rc.toTribeId}` });
+            return;
+          }
+        }
+      }
       const tile = this.screenToTile(e.clientX, e.clientY);
       if (tile) {
         this.engine.queueGatherAtTile(tile.x, tile.y);

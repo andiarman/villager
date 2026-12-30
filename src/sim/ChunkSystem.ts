@@ -146,6 +146,7 @@ export class ChunkSystem {
         dst.structure = src.structure;
         dst.resource = src.resource;
         dst.prop = src.prop;
+        dst.resourceAmount = src.resourceAmount;
         dst.bedOwnerId = src.bedOwnerId ?? null;
         dst.tribeOwnerId = src.tribeOwnerId ?? null;
       }
@@ -234,8 +235,10 @@ export class ChunkSystem {
             cell.terrain = 'stone';
             if (detail < 0.025) {
               cell.resource = 'ore_deposit';
+              cell.resourceAmount = 15 + Math.floor(hash2D(wx, wy, this.worldSeed + 41) * 16);
             } else if (getWorldZone(wx, wy) === 3 && detail < 0.036) {
               cell.resource = 'cinder_deposit';
+              cell.resourceAmount = 8 + Math.floor(hash2D(wx, wy, this.worldSeed + 42) * 9);
             }
           } else if (detail < 0.04) {
             cell.resource = 'tree_small';
@@ -252,7 +255,10 @@ export class ChunkSystem {
           // MEADOW
           if (elev > 0.78) {
             cell.terrain = 'stone';
-            if (detail < 0.02) cell.resource = 'ore_deposit';
+            if (detail < 0.02) {
+              cell.resource = 'ore_deposit';
+              cell.resourceAmount = 15 + Math.floor(hash2D(wx, wy, this.worldSeed + 41) * 16);
+            }
           } else if (detail < 0.035) {
             cell.resource = 'tree_large';
           } else if (detail < 0.075) {
@@ -318,6 +324,7 @@ export class ChunkSystem {
             cell.terrain = 'stone';
             if (x === p.cx && y === p.cy) {
               cell.resource = 'ore_deposit';
+              cell.resourceAmount = 18 + Math.floor(hash2D(x, y, this.worldSeed + 41) * 13);
             }
           }
         }

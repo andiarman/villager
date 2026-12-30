@@ -1,5 +1,7 @@
 import { World } from 'miniplex';
+import { AutonomousMayorSystem } from './AutonomousMayorSystem';
 import { getWorldZone } from './ChunkSystem';
+import { EconomySystem } from './EconomySystem';
 import { EventSystem } from './EventSystem';
 import { FogOfWarSystem } from './FogOfWarSystem';
 import { GridSystem } from './GridSystem';
@@ -33,6 +35,7 @@ import {
   VillagerEntity,
   VillagerTrait,
   WeatherType,
+  WorldLogKind,
 } from './types';
 
 export type SimListener = (snapshot: SimSnapshot) => void;
@@ -99,6 +102,8 @@ export class SimulationEngine {
   public readonly tribeSystem: TribeSystem;
   public readonly outpostSystem = new OutpostSystem();
   public readonly guildSystem = new GuildSystem();
+  public readonly economySystem = new EconomySystem();
+  public readonly mayorSystem = new AutonomousMayorSystem();
   public readonly pathfindingClient = new PathfindingClient();
 
   private readonly stockpile: Stockpile = {
@@ -119,6 +124,7 @@ export class SimulationEngine {
   private cameraFocusX = 30;
   private cameraFocusY = 30;
   private autoMaintainEnabled = true;
+  private observerMode = false;
   private marketSaturation: Record<string, number> = {};
   private villageTier = 1;
   private tickCount = 0;
@@ -346,7 +352,11 @@ export class SimulationEngine {
 
   public executeTrade(offerId: string): boolean {
     if (this.merchantSystem.phase !== 'PARKED') return false;
-    const offers = this.merchantSystem.getOffers(this.tribeSystem, this.marketSaturation);
+    const offers = this.merchantSystem.getOffers(
+      this.tribeSystem,
+      this.marketSaturation,
+      this.economySystem.inflationRate
+    );
     const offer = offers.find((o) => o.id === offerId);
     if (!offer) return false;
     if (this.stockpile[offer.giveResource] < offer.giveAmount) return false;
@@ -375,6 +385,14 @@ export class SimulationEngine {
 
   public setAutoMaintain(enabled: boolean): void {
     this.autoMaintainEnabled = enabled;
+    this.notify();
+  }
+
+  public setObserverMode(enabled: boolean): void {
+    this.observerMode = enabled;
+    if (enabled) {
+      this.autoMaintainEnabled = true;
+    }
     this.notify();
   }
 
@@ -424,7 +442,12 @@ export class SimulationEngine {
   }
 
   public executeTribeTrade(tribeId: TribeId, offerId: string): boolean {
-    const ok = this.tribeSystem.executeTribeTrade(tribeId, offerId, this.stockpile);
+    const ok = this.tribeSystem.executeTribeTrade(
+      tribeId,
+      offerId,
+      this.stockpile,
+      this.economySystem.inflationRate
+    );
     if (ok) {
       this.emitSound('coin');
       this.notify();
@@ -831,6 +854,15 @@ export class SimulationEngine {
           if (regrew) this.gridRevision++;
         }
         this.tryRecruitVillager();
+        this.economySystem.evaluateInstant(
+          this.stockpile,
+          this.tribeSystem.tribes,
+          this.tribeSystem.regionalCaravans,
+          this.world.entities.length + this.tribeSystem.tribeVillagers.length,
+          this.countWorldTrees(),
+          this.dayCount,
+          true
+        );
         const snap = this.getSnapshot();
         for (const listener of this.newDayListeners) {
           listener(snap);
@@ -890,6 +922,39 @@ export class SimulationEngine {
     }
     if (this.tickCount % 30 === 0 && this.autoMaintainEnabled) {
       this.runAutoMaintain();
+    }
+    if (this.tickCount % 120 === 0 && this.observerMode) {
+      this.mayorSystem.tick({
+        grid: this.grid,
+        fogSystem: this.fogSystem,
+        taskManager: this.taskManager,
+        stockpile: this.stockpile,
+        villagers: this.world.entities,
+        rooms: this.roomSystem.getRooms(),
+        tierStatus: this.progressionSystem.evaluateTierStatus(
+          this.villageTier,
+          this.roomSystem.getRooms(),
+          this.world.entities,
+          this.stockpile,
+          this.computeHappiness(),
+          this.hasPinnacleBuilding()
+        ),
+        outposts: this.outpostSystem.exportOutposts(),
+        merchantPhase: this.merchantSystem.phase,
+        tradeOffers: this.merchantSystem.getOffers(
+          this.tribeSystem,
+          this.marketSaturation,
+          this.economySystem.inflationRate
+        ),
+        tribes: this.tribeSystem.tribes,
+        dayCount: this.dayCount,
+        queueTool: (mode, x, y) => this.applyToolAtTile(mode, x, y),
+        upgradeTier: () => this.upgradeVillageTier(),
+        executeTrade: (offerId) => this.executeTrade(offerId),
+        sendTribute: (tribeId) => this.sendTribeTribute(tribeId),
+        addWorldLog: (kind: WorldLogKind, text: string) =>
+          this.economySystem.addLog(this.dayCount, kind, text),
+      });
     }
     if (this.tickCount % 5 === 0) {
       const severeStorm =
@@ -1795,10 +1860,26 @@ export class SimulationEngine {
         case 'mine_ore':
           if (tile.resource === 'cinder_deposit') {
             this.stockpile.ancientEmber += 2;
-            this.grid.setResource(task.targetX, task.targetY, 'none');
-            this.gridRevision++;
+            const dep = this.grid.depleteResource(task.targetX, task.targetY, 2);
+            if (dep.depleted) {
+              this.economySystem.addLog(
+                this.dayCount,
+                'depletion',
+                `Deposit Bara Purba di (${task.targetX}, ${task.targetY}) habis!`
+              );
+              this.gridRevision++;
+            }
           } else {
             this.stockpile.ore += 3;
+            const dep = this.grid.depleteResource(task.targetX, task.targetY, 3);
+            if (dep.depleted) {
+              this.economySystem.addLog(
+                this.dayCount,
+                'depletion',
+                `Tambang bijih di (${task.targetX}, ${task.targetY}) habis!`
+              );
+              this.gridRevision++;
+            }
           }
           this.emitSound('mine', task.targetX, task.targetY);
           break;
@@ -2023,6 +2104,19 @@ export class SimulationEngine {
           this.gridRevision++;
           this.emitSound('chop');
           break;
+        case 'plant_tree':
+          if (
+            tile.terrain === 'grass' &&
+            tile.structure === 'none' &&
+            tile.resource === 'none' &&
+            tile.prop === 'none'
+          ) {
+            if (this.stockpile.wood > 0) this.stockpile.wood -= 1;
+            this.grid.setResource(task.targetX, task.targetY, 'tree_small');
+            this.gridRevision++;
+            this.emitSound('chop');
+          }
+          break;
         case 'deconstruct':
           if (tile.prop !== 'none') {
             if (tile.prop === 'outpost_banner') {
@@ -2113,7 +2207,11 @@ export class SimulationEngine {
       cooldownDaysRemaining: this.weatherSystem.cooldownDaysRemaining,
       winterFuelTicks: this.winterFuelTicks,
       autoMaintainEnabled: this.autoMaintainEnabled,
+      observerMode: this.observerMode,
       marketSaturation: { ...this.marketSaturation },
+      inflationRate: this.economySystem.inflationRate,
+      economyHistory: this.economySystem.exportState().history,
+      worldLog: this.economySystem.exportState().worldLog,
       covenantCompleted: this.covenantCompleted,
       ruinsExploredCount: this.ruinsExploredCount,
       ...this.tribeSystem.exportTribes(),
@@ -2163,7 +2261,9 @@ export class SimulationEngine {
     this.weatherSystem.cooldownDaysRemaining = saved.cooldownDaysRemaining ?? 0;
     this.winterFuelTicks = saved.winterFuelTicks ?? 0;
     this.autoMaintainEnabled = saved.autoMaintainEnabled ?? true;
+    this.observerMode = saved.observerMode ?? false;
     this.marketSaturation = saved.marketSaturation ? { ...saved.marketSaturation } : {};
+    this.economySystem.importState(saved.inflationRate, saved.economyHistory, saved.worldLog);
     this.covenantCompleted = saved.covenantCompleted ?? false;
     this.ruinsExploredCount = saved.ruinsExploredCount ?? 0;
     Object.assign(this.stockpile, {
@@ -2288,14 +2388,33 @@ export class SimulationEngine {
       merchantPos: { ...this.merchantSystem.pos },
       merchantFacing: this.merchantSystem.facing,
       parkingTile: { ...MERCHANT_PARKING_TILE },
-      tradeOffers: this.merchantSystem.getOffers(this.tribeSystem, this.marketSaturation),
+      tradeOffers: this.merchantSystem.getOffers(
+        this.tribeSystem,
+        this.marketSaturation,
+        this.economySystem.inflationRate
+      ),
       activeEvent: this.eventSystem.activeEvent,
       ruinNotification: this.ruinNotification,
       hudNotice: this.hudNotice,
       furnacesLit: this.furnacesLit,
       autoMaintainEnabled: this.autoMaintainEnabled,
+      observerMode: this.observerMode,
       covenantCompleted: this.covenantCompleted,
       ruinsExploredCount: this.ruinsExploredCount,
+      inflationRate: this.economySystem.inflationRate,
+      globalMoneySupply: this.economySystem.computeTotals(
+        this.stockpile,
+        this.tribeSystem.tribes,
+        this.tribeSystem.regionalCaravans
+      ).moneySupply,
+      globalGoodsIndex: this.economySystem.computeTotals(
+        this.stockpile,
+        this.tribeSystem.tribes,
+        this.tribeSystem.regionalCaravans
+      ).goodsIndex,
+      totalWorldTrees: this.countWorldTrees(),
+      economyHistory: this.economySystem.history,
+      worldLog: this.economySystem.worldLog,
       tribes: this.tribeSystem.tribes.map((t) => ({
         ...t,
         homeTile: { ...t.homeTile },
@@ -2327,6 +2446,16 @@ export class SimulationEngine {
 
   public destroy(): void {
     this.pathfindingClient.destroy();
+  }
+
+  private countWorldTrees(): number {
+    let count = 0;
+    for (const chunk of this.grid.chunkSystem.getLoadedChunks()) {
+      for (const c of chunk.cells) {
+        if (c.resource === 'tree_large' || c.resource === 'tree_small') count++;
+      }
+    }
+    return count;
   }
 
   public subscribe(listener: SimListener): () => void {

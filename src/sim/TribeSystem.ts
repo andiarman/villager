@@ -640,10 +640,15 @@ export class TribeSystem {
       return false;
     }
 
-    if (v.goal === 'MINE') {
+    if (v.goal === 'MINE' && gt) {
+      const tile = grid.getTile(gt.x, gt.y);
+      if (tile && tile.resource === 'ore_deposit') {
+        const res = grid.depleteResource(gt.x, gt.y, 2);
+        mutated = res.depleted;
+      }
       v.carryingItem = 'ore';
       this.sendNpcToCrate(grid, tribe, v);
-      return false;
+      return mutated;
     }
 
     if (v.goal === 'SMELT' && tribe.stockpile.ore >= 2) {
@@ -967,12 +972,13 @@ export class TribeSystem {
     return true;
   }
 
-  public getTribeOffers(tribeId: TribeId): TribeTradeOffer[] {
+  public getTribeOffers(tribeId: TribeId, inflationRate = 1.0): TribeTradeOffer[] {
     const tribe = this.getTribe(tribeId);
     if (!tribe) return [];
     const penempaAlly = this.isAllied('penempa');
     const hilirCropFail = this.getTribe('hilir')?.activeCondition === 'CROP_FAILURE';
     const penempaOreBoom = this.getTribe('penempa')?.activeCondition === 'ORE_BOOM';
+    const scaleCoin = (n: number): number => Math.max(1, Math.round(n * inflationRate));
 
     if (tribeId === 'rimba') {
       return [
@@ -986,7 +992,7 @@ export class TribeSystem {
         {
           id: 'rimba_coins_ember',
           giveResource: 'coins',
-          giveAmount: penempaAlly ? 11 : 14,
+          giveAmount: scaleCoin(penempaAlly ? 11 : 14),
           receiveResource: 'ancientEmber',
           receiveAmount: 1,
         },
@@ -994,7 +1000,7 @@ export class TribeSystem {
     }
 
     if (tribeId === 'penempa') {
-      const ingotCoins = Math.max(4, Math.round((penempaOreBoom ? 6 : 9) * (penempaAlly ? 0.75 : 1)));
+      const ingotCoins = scaleCoin(Math.max(4, Math.round((penempaOreBoom ? 6 : 9) * (penempaAlly ? 0.75 : 1))));
       const offers: TribeTradeOffer[] = [
         {
           id: 'penempa_ore_ingot',
@@ -1006,7 +1012,7 @@ export class TribeSystem {
         {
           id: 'penempa_coins_tool',
           giveResource: 'coins',
-          giveAmount: penempaAlly ? 14 : 18,
+          giveAmount: scaleCoin(penempaAlly ? 14 : 18),
           receiveResource: 'ironTool',
           receiveAmount: 1,
         },
@@ -1044,15 +1050,20 @@ export class TribeSystem {
         giveResource: 'bread',
         giveAmount: 3,
         receiveResource: 'coins',
-        receiveAmount: hilirCropFail ? 18 : 9,
+        receiveAmount: scaleCoin(hilirCropFail ? 18 : 9),
       },
     ];
   }
 
-  public executeTribeTrade(tribeId: TribeId, offerId: string, stockpile: Stockpile): boolean {
+  public executeTribeTrade(
+    tribeId: TribeId,
+    offerId: string,
+    stockpile: Stockpile,
+    inflationRate = 1.0
+  ): boolean {
     const tribe = this.getTribe(tribeId);
     if (!tribe || !tribe.discovered || tribe.reputation < 25) return false;
-    const offer = this.getTribeOffers(tribeId).find((o) => o.id === offerId);
+    const offer = this.getTribeOffers(tribeId, inflationRate).find((o) => o.id === offerId);
     if (!offer) return false;
     if (stockpile[offer.giveResource] < offer.giveAmount) return false;
 

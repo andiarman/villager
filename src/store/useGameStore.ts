@@ -3,7 +3,9 @@ import type { SoundEngine } from '../audio/SoundEngine';
 import type { SimulationEngine } from '../sim/SimulationEngine';
 import type {
   BedHoverInfo,
+  EconomyHistoryPoint,
   ExtremeWeatherType,
+  FollowTarget,
   GuildId,
   JobCategory,
   MerchantFacing,
@@ -27,6 +29,7 @@ import type {
   VillagerEntity,
   VillagerVariant,
   WeatherType,
+  WorldLogEntry,
 } from '../sim/types';
 import { saveManager, type SaveSlotId, type SaveSlotMeta } from '../storage/SaveManager';
 import { TEXTS, type LangCode } from '../ui/i18n';
@@ -70,6 +73,15 @@ interface GameUIState {
   } | null;
   covenantCompleted: boolean;
   autoMaintainEnabled: boolean;
+  observerMode: boolean;
+  observerPanelOpen: boolean;
+  followTarget: FollowTarget;
+  inflationRate: number;
+  globalMoneySupply: number;
+  globalGoodsIndex: number;
+  totalWorldTrees: number;
+  economyHistory: readonly EconomyHistoryPoint[];
+  worldLog: readonly WorldLogEntry[];
   ruinsExploredCount: number;
   victoryDismissed: boolean;
   tribes: readonly TribeState[];
@@ -123,6 +135,9 @@ interface GameUIState {
   setVillagerGuild: (villagerId: string, guildId: GuildId) => void;
   setVillagerOutpost: (villagerId: string, outpostId: string | null) => void;
   setAutoMaintain: (enabled: boolean) => void;
+  toggleObserverMode: () => void;
+  setObserverPanelOpen: (open: boolean) => void;
+  setFollowTarget: (target: FollowTarget) => void;
   queueCookBread: () => void;
   queueSmeltIron: () => void;
   queueCraftTool: () => void;
@@ -203,6 +218,15 @@ export const useGameStore = create<GameUIState>((set, get) => ({
   hudNotice: null,
   covenantCompleted: false,
   autoMaintainEnabled: true,
+  observerMode: false,
+  observerPanelOpen: false,
+  followTarget: null,
+  inflationRate: 1.0,
+  globalMoneySupply: 0,
+  globalGoodsIndex: 0,
+  totalWorldTrees: 0,
+  economyHistory: [],
+  worldLog: [],
   ruinsExploredCount: 0,
   victoryDismissed: false,
   tribes: [],
@@ -269,6 +293,13 @@ export const useGameStore = create<GameUIState>((set, get) => ({
         hudNotice: snap.hudNotice,
         covenantCompleted: snap.covenantCompleted,
         autoMaintainEnabled: snap.autoMaintainEnabled,
+        observerMode: snap.observerMode,
+        inflationRate: snap.inflationRate,
+        globalMoneySupply: snap.globalMoneySupply,
+        globalGoodsIndex: snap.globalGoodsIndex,
+        totalWorldTrees: snap.totalWorldTrees,
+        economyHistory: snap.economyHistory,
+        worldLog: snap.worldLog,
         ruinsExploredCount: snap.ruinsExploredCount,
         tribes: snap.tribes,
         tribeVillagers: snap.tribeVillagers,
@@ -316,6 +347,25 @@ export const useGameStore = create<GameUIState>((set, get) => ({
       state.soundEngine?.setMuted(next);
       return { audioMuted: next };
     });
+  },
+
+  toggleObserverMode: () => {
+    const next = !get().observerMode;
+    get().engine?.setObserverMode(next);
+    set((state) => ({
+      observerMode: next,
+      observerPanelOpen: next ? true : false,
+      openPanel: next && state.openPanel === 'build' ? 'none' : state.openPanel,
+      activeTool: next ? 'none' : state.activeTool,
+    }));
+  },
+
+  setObserverPanelOpen: (open) => {
+    set({ observerPanelOpen: open });
+  },
+
+  setFollowTarget: (target) => {
+    set({ followTarget: target });
   },
 
   setSfxVolume: (vol) => {

@@ -26,6 +26,7 @@ const TASK_META: Record<TaskType, { category: JobCategory; workTicks: number }> 
   build_watermill: { category: 'build', workTicks: 26 },
   build_covenant_hall: { category: 'build', workTicks: 36 },
   plant_wheat: { category: 'farm', workTicks: 12 },
+  plant_tree: { category: 'gather', workTicks: 10 },
   cook_bread: { category: 'cook', workTicks: 14 },
   SMELT_IRON: { category: 'build', workTicks: 20 },
   CRAFT_TOOL: { category: 'build', workTicks: 22 },

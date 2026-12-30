@@ -54,6 +54,7 @@ export function DiplomacyPanel() {
   const tribes = useGameStore((s) => s.tribes);
   const tribeVillagers = useGameStore((s) => s.tribeVillagers);
   const dayCount = useGameStore((s) => s.dayCount);
+  const inflationRate = useGameStore((s) => s.inflationRate);
   const engine = useGameStore((s) => s.engine);
   const cameraCenterer = useGameStore((s) => s.cameraCenterer);
   const stockpile = useGameStore((s) => s.stockpile);
@@ -123,7 +124,7 @@ export function DiplomacyPanel() {
 
           const repPct = Math.round(((tribe.reputation + 100) / 200) * 100);
           const onCooldown = dayCount < tribe.tributeCooldownUntilDay;
-          const offers = engine ? engine.tribeSystem.getTribeOffers(tribe.id) : [];
+          const offers = engine ? engine.tribeSystem.getTribeOffers(tribe.id, inflationRate) : [];
 
           return (
             <div
