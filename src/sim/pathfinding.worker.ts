@@ -76,6 +76,46 @@ function findNearestWalkable(
   return bestAdj;
 }
 
+interface LembahWasmExports {
+  memory: WebAssembly.Memory;
+  get_walkable_ptr: () => number;
+  get_path_out_ptr: () => number;
+  find_path_wasm: (
+    width: number,
+    height: number,
+    sx: number,
+    sy: number,
+    tx: number,
+    ty: number,
+    maxIters: number
+  ) => number;
+}
+
+let wasmExports: LembahWasmExports | null = null;
+let wasmInitStarted = false;
+
+function initWasmInWorker(): void {
+  if (wasmInitStarted) return;
+  wasmInitStarted = true;
+  try {
+    // Resolve relative to worker bundle URL (e.g. /assets/worker.js -> ../wasm/lembah_sim.wasm)
+    const wasmUrl = new URL('../wasm/lembah_sim.wasm', self.location.href).href;
+    fetch(wasmUrl)
+      .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error('WASM fetch failed'))))
+      .then((bytes) => WebAssembly.instantiate(bytes))
+      .then((inst) => {
+        wasmExports = inst.instance.exports as unknown as LembahWasmExports;
+      })
+      .catch(() => {
+        wasmExports = null;
+      });
+  } catch {
+    wasmExports = null;
+  }
+}
+
+initWasmInWorker();
+
 function runLocalAStar(
   walkable: Uint8Array,
   width: number,
@@ -90,6 +130,24 @@ function runLocalAStar(
 ): { x: number; y: number }[] {
   if (sx < 0 || sx >= width || sy < 0 || sy >= height) return [];
   if (sx === tx && sy === ty) return [];
+
+  // Use zero-allocation Rust WASM A* when loaded
+  if (wasmExports && width * height <= 16384) {
+    const wPtr = wasmExports.get_walkable_ptr();
+    new Uint8Array(wasmExports.memory.buffer, wPtr, width * height).set(walkable);
+    const len = wasmExports.find_path_wasm(width, height, sx, sy, tx, ty, maxIterations);
+    if (len <= 0) return [];
+    const outPtr = wasmExports.get_path_out_ptr();
+    const out = new Int16Array(wasmExports.memory.buffer, outPtr, len * 2);
+    const path: { x: number; y: number }[] = new Array(len);
+    for (let i = 0; i < len; i++) {
+      path[i] = {
+        x: originX + out[i * 2] + 0.5,
+        y: originY + out[i * 2 + 1] + 0.5,
+      };
+    }
+    return path;
+  }
 
   const keyOf = (x: number, y: number): number => y * width + x;
   const open: AStarNode[] = [

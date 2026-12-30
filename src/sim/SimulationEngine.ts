@@ -165,6 +165,12 @@ export class SimulationEngine {
   } | null = null;
   private nextHudNoticeId = 1;
   private readonly taskPathFailCounts = new Map<string, number>();
+  private cachedGridRev = -1;
+  private cachedHeatSources: { x: number; y: number; prop: 'oven' | 'torch' | 'blast_furnace' }[] = [];
+  private cachedBeds: { x: number; y: number; bedOwnerId: string | null; tribeOwnerId: TribeId | null }[] = [];
+  private cachedAnvilExists = false;
+  private cachedCovenantHall = false;
+  private cachedTreeCount = 0;
   private readonly listeners = new Set<SimListener>();
   private readonly soundListeners = new Set<SoundListener>();
   private readonly newDayListeners = new Set<NewDayListener>();
@@ -349,8 +355,44 @@ export class SimulationEngine {
       .some((t) => t.prop === 'blast_furnace' || t.prop === 'watermill');
   }
 
+  private ensureGridCache(): void {
+    if (this.cachedGridRev === this.gridRevision) return;
+    this.cachedGridRev = this.gridRevision;
+    const heats: { x: number; y: number; prop: 'oven' | 'torch' | 'blast_furnace' }[] = [];
+    const beds: { x: number; y: number; bedOwnerId: string | null; tribeOwnerId: TribeId | null }[] = [];
+    let hasAnvil = false;
+    let hasCovenant = false;
+    let treeCount = 0;
+
+    for (const chunk of this.grid.chunkSystem.getLoadedChunks()) {
+      for (const t of chunk.cells) {
+        if (t.resource === 'tree_large' || t.resource === 'tree_small') treeCount++;
+        if (t.prop === 'oven' || t.prop === 'torch' || t.prop === 'blast_furnace') {
+          heats.push({ x: t.x, y: t.y, prop: t.prop });
+        } else if (t.prop === 'bed') {
+          beds.push({
+            x: t.x,
+            y: t.y,
+            bedOwnerId: t.bedOwnerId ?? null,
+            tribeOwnerId: t.tribeOwnerId ?? null,
+          });
+        } else if (t.prop === 'anvil') {
+          hasAnvil = true;
+        } else if (t.prop === 'covenant_hall') {
+          hasCovenant = true;
+        }
+      }
+    }
+    this.cachedHeatSources = heats;
+    this.cachedBeds = beds;
+    this.cachedAnvilExists = hasAnvil;
+    this.cachedCovenantHall = hasCovenant;
+    this.cachedTreeCount = treeCount;
+  }
+
   private hasCovenantHall(): boolean {
-    return this.grid.getAllTiles().some((t) => t.prop === 'covenant_hall');
+    this.ensureGridCache();
+    return this.cachedCovenantHall;
   }
 
   private checkCovenantMilestone(): void {
@@ -1288,7 +1330,8 @@ export class SimulationEngine {
       v.hasIronTool = true;
       v.toolDurability = 150;
     } else if (v.hasIronTool && v.toolDurability <= (this.autoMaintainEnabled ? 20 : 0)) {
-      const hasAnvil = this.grid.getAllTiles().some((t) => t.prop === 'anvil');
+      this.ensureGridCache();
+      const hasAnvil = this.cachedAnvilExists;
       const freeRepair = this.tribeSystem.isAllied('penempa');
       if (hasAnvil && (freeRepair || this.stockpile.ironIngot >= 1)) {
         if (!freeRepair) this.stockpile.ironIngot -= 1;
@@ -1352,7 +1395,8 @@ export class SimulationEngine {
     if (this.outpostSystem.isNearOutpost(vx, vy, 4)) {
       return true;
     }
-    for (const t of this.grid.getAllTiles()) {
+    this.ensureGridCache();
+    for (const t of this.cachedHeatSources) {
       const isLitOven = t.prop === 'oven' && this.furnacesLit;
       if ((isLitOven || t.prop === 'torch') && Math.hypot(t.x + 0.5 - vx, t.y + 0.5 - vy) <= 3.5) {
         return true;
@@ -1381,7 +1425,8 @@ export class SimulationEngine {
       }
     }
 
-    for (const t of this.grid.getAllTiles()) {
+    this.ensureGridCache();
+    for (const t of this.cachedHeatSources) {
       const isHeat = (t.prop === 'oven' && this.furnacesLit) || t.prop === 'torch';
       if (!isHeat) continue;
       const d = Math.hypot(t.x + 0.5 - fromX, t.y + 0.5 - fromY);
@@ -1394,9 +1439,10 @@ export class SimulationEngine {
   }
 
   private findFreeBed(villagerId: string, fromX: number, fromY: number): { x: number; y: number } | null {
+    this.ensureGridCache();
     // 1. Priority: villager's own claimed bed
-    for (const tile of this.grid.getAllTiles()) {
-      if (tile.prop === 'bed' && tile.bedOwnerId === villagerId) {
+    for (const tile of this.cachedBeds) {
+      if (tile.bedOwnerId === villagerId) {
         return { x: tile.x + 0.5, y: tile.y + 0.5 };
       }
     }
@@ -1411,9 +1457,8 @@ export class SimulationEngine {
 
     let best: { x: number; y: number } | null = null;
     let bestDist = Number.POSITIVE_INFINITY;
-    for (const tile of this.grid.getAllTiles()) {
+    for (const tile of this.cachedBeds) {
       if (
-        tile.prop === 'bed' &&
         !tile.tribeOwnerId &&
         (tile.bedOwnerId === null || tile.bedOwnerId === undefined) &&
         !reserved.has(`${tile.x},${tile.y}`)
@@ -2812,13 +2857,8 @@ export class SimulationEngine {
   }
 
   private countWorldTrees(): number {
-    let count = 0;
-    for (const chunk of this.grid.chunkSystem.getLoadedChunks()) {
-      for (const c of chunk.cells) {
-        if (c.resource === 'tree_large' || c.resource === 'tree_small') count++;
-      }
-    }
-    return count;
+    this.ensureGridCache();
+    return this.cachedTreeCount;
   }
 
   public subscribe(listener: SimListener): () => void {

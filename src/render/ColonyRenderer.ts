@@ -93,6 +93,9 @@ function clusterNoise(x: number, y: number): number {
 
 export class ColonyRenderer {
   private readonly engine: SimulationEngine;
+  private lastTaskOverlayTick = -10;
+  private cachedSnap: SimSnapshot | null = null;
+  private unsubSnap: (() => void) | null = null;
   private readonly hostElement: HTMLElement;
   private app: Application | null = null;
   private camera: CameraController | null = null;
@@ -332,9 +335,12 @@ export class ColonyRenderer {
     window.addEventListener('pointerup', this.onPointerUpBound);
     app.canvas.addEventListener('contextmenu', this.onContextMenuBound);
 
+    this.unsubSnap = this.engine.subscribe((s) => {
+      this.cachedSnap = s;
+    });
     app.ticker.add((ticker) => {
       this.engine.step(ticker.deltaMS);
-      const snap = this.engine.getSnapshot();
+      const snap = this.cachedSnap ?? this.engine.getSnapshot();
       const follow = useGameStore.getState().followTarget;
       if (follow && this.camera) {
         let fx: number | null = null;
@@ -375,7 +381,10 @@ export class ColonyRenderer {
       this.syncVillagersAndOcclusion(ticker.deltaMS, snap.tick);
       this.syncTribeVillagers();
       this.syncMerchantNpc(snap, ticker.deltaMS);
-      this.syncTaskOverlays();
+      if (Math.abs(snap.tick - this.lastTaskOverlayTick) >= 2 || snap.gridRevision !== this.lastGridRevision) {
+        this.lastTaskOverlayTick = snap.tick;
+        this.syncTaskOverlays();
+      }
       this.syncGhostPreview();
       this.updateParticles(ticker.deltaMS, snap.isNight, snap.season);
       this.updateSeasonalVisuals(snap.season, snap.nextSeason, snap.seasonTransition);
@@ -2659,6 +2668,8 @@ export class ColonyRenderer {
 
   public destroy(): void {
     this.isDestroyed = true;
+    this.unsubSnap?.();
+    this.unsubSnap = null;
     if (this.app) {
       this.app.canvas.removeEventListener('pointerdown', this.onPointerDownBound);
       this.app.canvas.removeEventListener('pointermove', this.onPointerMoveBound);
