@@ -2258,7 +2258,7 @@ export class ColonyRenderer {
 
       this.merchantSprite.texture = this.textures.merchants[merchantId][this.merchantIdleFrame];
       this.merchantSprite.visible = true;
-      this.merchantSprite.position.set(px - 22, py + 2);
+      this.merchantSprite.position.set(px - 22, py + 2 - (this.merchantIdleFrame === 1 ? 1 : 0));
       this.merchantSprite.zIndex = py + 2;
       this.merchantLabel.position.set(px - 22, py + 3);
     } else {
@@ -2296,8 +2296,13 @@ export class ColonyRenderer {
       this.merchantSnowSprite.zIndex = py + 0.1;
       this.merchantAutumnSprite.visible = false;
 
-      this.merchantSprite.visible = false;
-      this.merchantLabel.position.set(px, py + 2);
+      const walkSide = snap.merchantFacing === 'right' ? -18 : 18;
+      this.merchantSprite.texture = this.textures.merchants[merchantId][this.merchantCartFrame % 2];
+      this.merchantSprite.visible = true;
+      this.merchantSprite.scale.x = snap.merchantFacing === 'right' ? -1 : 1;
+      this.merchantSprite.position.set(px + walkSide, py + 2 - (this.merchantCartFrame % 2));
+      this.merchantSprite.zIndex = py + 2;
+      this.merchantLabel.position.set(px, py + 3);
     }
 
     this.merchantSnowSprite.alpha = this.seasonalSnowLayer.alpha;
@@ -2538,9 +2543,11 @@ export class ColonyRenderer {
         continue;
       }
 
-      const marker = new Sprite(this.textures.taskMarker);
-      marker.position.set(px, py);
-      this.taskOverlayContainer.addChild(marker);
+      if (!this.engine.getSnapshot().observerMode) {
+        const marker = new Sprite(this.textures.taskMarker);
+        marker.position.set(px, py);
+        this.taskOverlayContainer.addChild(marker);
+      }
 
       if (task.progressTicks > 0) {
         const pct = Math.min(1, task.progressTicks / task.workTicksRequired);

@@ -991,7 +991,7 @@ export class SimulationEngine {
     if (this.tickCount % 30 === 0 && this.autoMaintainEnabled) {
       this.runAutoMaintain();
     }
-    if (this.tickCount % 120 === 0 && this.observerMode) {
+    if (this.tickCount % 60 === 0 && this.observerMode) {
       this.mayorSystem.tick({
         grid: this.grid,
         fogSystem: this.fogSystem,
@@ -1131,12 +1131,12 @@ export class SimulationEngine {
     const allTasks = this.taskManager.getAllTasks();
     const isWinter = this.seasonSystem.isCropDormant();
 
-    // 1. Self-farming (max 4 auto farm tasks queued at once)
+    // 1. Self-farming (max 2 auto farm tasks queued at once so wheat is always harvested cleanly)
     if (!isWinter) {
       let farmQueued = allTasks.filter(
         (t) => t.type === 'plant_wheat' || t.type === 'harvest_wheat'
       ).length;
-      if (farmQueued < 4) {
+      if (farmQueued < 2) {
         for (const tile of this.grid.getAllTiles()) {
           if (farmQueued >= 4) break;
           if (tile.tribeOwnerId || tile.structure !== 'farmland') continue;

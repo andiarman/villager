@@ -58,11 +58,11 @@ function buildHouse(
         (doorSide === 'east' && dx === w - 1 && dy === doorY);
 
       if (isDoor) {
-        applyTribeTile(grid, tribeId, tx, ty, { structure: 'door_wood' });
+        applyTribeTile(grid, tribeId, tx, ty, { structure: 'door_wood', resource: 'none', prop: 'none' });
       } else if (isBorder) {
-        applyTribeTile(grid, tribeId, tx, ty, { structure: 'wall_wood' });
+        applyTribeTile(grid, tribeId, tx, ty, { structure: 'wall_wood', resource: 'none', prop: 'none' });
       } else {
-        applyTribeTile(grid, tribeId, tx, ty, { structure: 'floor_wood' });
+        applyTribeTile(grid, tribeId, tx, ty, { structure: 'floor_wood', resource: 'none', prop: 'none' });
       }
     }
   }
@@ -249,8 +249,8 @@ function buildBandarSungai(
     grid.setTerrain(hx + 1, hy + dy, 'water');
   }
 
-  // Watermill on riverbank adjacent to water (dy = 5, dx = -4)
-  applyTribeTile(grid, 'hilir', hx - 4, hy + 5, { prop: 'watermill' });
+  // Watermill on riverbank adjacent to water (dy = 5, dx = -2, clear of house wall)
+  applyTribeTile(grid, 'hilir', hx - 2, hy + 5, { prop: 'watermill', resource: 'none' });
 
   // Stone road spine + plaza + banner
   for (let dx = -7; dx <= 7; dx++) {

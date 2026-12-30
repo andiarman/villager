@@ -198,6 +198,18 @@ export class TribeSystem {
         waitTicks: 0,
         cargo: { item: 'wood', amount: 12 },
       },
+      {
+        id: 'caravan_4',
+        merchantVariant: 'bu_rini',
+        fromTribeId: 'hilir',
+        toTribeId: 'penempa',
+        x: penempa.homeTile.x - 4,
+        y: penempa.homeTile.y + 4,
+        phase: 'TRAVELING',
+        facing: 'right',
+        waitTicks: 0,
+        cargo: { item: 'bread', amount: 8 },
+      },
     ];
   }
 
@@ -415,6 +427,9 @@ export class TribeSystem {
 
     if (tickCount % 30 === 0) {
       for (const tribe of this.tribes) {
+        if (tribe.pendingBuilds.length === 0 && tribe.stockpile.wood >= 36) {
+          this.planAutonomousTribeHouse(grid, tribe);
+        }
         if (!nearMap[tribe.id]) {
           if (tribe.id === 'penempa') {
             tribe.stockpile.ore += 1;
@@ -444,9 +459,9 @@ export class TribeSystem {
     tribe: TribeState,
     v: TribeVillager,
     isDusk: boolean,
-    isNear: boolean
+    _isNear: boolean
   ): void {
-    const seed = Math.abs(Math.floor(v.x * 17 + v.y * 31 + v.name.length * 7));
+    const seed = Math.abs(Math.floor(v.x * 17 + v.y * 31 + v.name.length * 7 + (v.ageDays ?? 0)));
 
     const tradingCaravan = this.regionalCaravans.find(
       (c) => c.toTribeId === tribe.id && c.phase === 'TRADING'
@@ -469,124 +484,184 @@ export class TribeSystem {
       return;
     }
 
-    if (isNear) {
-      if (tribe.stockpile.wood < 40 && seed % 3 === 0) {
-        const tree = this.findNearbyTile(grid, tribe.homeTile.x, tribe.homeTile.y, 24, (t) => {
-          return !t.tribeOwnerId && (t.resource === 'tree_large' || t.resource === 'tree_small');
-        });
-        if (tree) {
-          v.goal = 'CHOP';
-          v.goalTile = { x: tree.x, y: tree.y };
-          v.targetX = tree.x + 0.5;
-          v.targetY = tree.y + 0.5;
-          v.state = 'MOVING';
-          return;
+    // 1. Chop trees (all tribes chop wood when below 80)
+    if (tribe.stockpile.wood < 80 && seed % 4 === 0) {
+      const tree = this.findNearbyTile(grid, tribe.homeTile.x, tribe.homeTile.y, 28, (t) => {
+        return !t.tribeOwnerId && (t.resource === 'tree_large' || t.resource === 'tree_small');
+      });
+      if (tree) {
+        v.goal = 'CHOP';
+        v.goalTile = { x: tree.x, y: tree.y };
+        v.targetX = tree.x + 0.5;
+        v.targetY = tree.y + 0.5;
+        v.state = 'MOVING';
+        return;
+      }
+    }
+
+    // 2. Mine ore_deposit (all tribes mine ore when below 50)
+    if (tribe.stockpile.ore < 50 && seed % 4 === 1) {
+      const oreNode = this.findNearbyTile(grid, tribe.homeTile.x, tribe.homeTile.y, 30, (t) => {
+        return t.resource === 'ore_deposit';
+      });
+      if (oreNode) {
+        v.goal = 'MINE';
+        v.goalTile = { x: oreNode.x, y: oreNode.y };
+        v.targetX = oreNode.x + 0.5;
+        v.targetY = oreNode.y + 0.5;
+        v.state = 'MOVING';
+        return;
+      }
+    }
+
+    // 3. Reforestation around settlement if trees get sparse
+    if (tribe.id === 'rimba' && seed % 5 === 2) {
+      let treeCount = 0;
+      for (let dy = -16; dy <= 16; dy++) {
+        for (let dx = -16; dx <= 16; dx++) {
+          const t = grid.getTile(tribe.homeTile.x + dx, tribe.homeTile.y + dy);
+          if (t && (t.resource === 'tree_large' || t.resource === 'tree_small')) treeCount++;
         }
       }
-
-      if (tribe.id === 'rimba' && seed % 4 === 1) {
-        let treeCount = 0;
-        for (let dy = -16; dy <= 16; dy++) {
-          for (let dx = -16; dx <= 16; dx++) {
-            const t = grid.getTile(tribe.homeTile.x + dx, tribe.homeTile.y + dy);
-            if (t && (t.resource === 'tree_large' || t.resource === 'tree_small')) treeCount++;
-          }
-        }
-        if (treeCount < 8) {
-          const spot = this.findNearbyTile(grid, tribe.homeTile.x, tribe.homeTile.y, 14, (t) => {
-            return (
-              !t.tribeOwnerId &&
-              t.terrain === 'grass' &&
-              t.structure === 'none' &&
-              t.resource === 'none' &&
-              t.prop === 'none'
-            );
-          });
-          if (spot) {
-            v.goal = 'REFOREST';
-            v.goalTile = { x: spot.x, y: spot.y };
-            v.targetX = spot.x + 0.5;
-            v.targetY = spot.y + 0.5;
-            v.state = 'MOVING';
-            return;
-          }
-        }
-      }
-
-      if (tribe.id === 'hilir' || seed % 4 === 2) {
-        const ripe = this.findNearbyTile(grid, tribe.homeTile.x, tribe.homeTile.y, 16, (t) => {
-          return t.tribeOwnerId === tribe.id && t.structure === 'farmland' && t.resource === 'wheat';
+      if (treeCount < 10) {
+        const spot = this.findNearbyTile(grid, tribe.homeTile.x, tribe.homeTile.y, 16, (t) => {
+          return (
+            !t.tribeOwnerId &&
+            t.terrain === 'grass' &&
+            t.structure === 'none' &&
+            t.resource === 'none' &&
+            t.prop === 'none'
+          );
         });
-        if (ripe) {
-          v.goal = 'FARM_HARVEST';
-          v.goalTile = { x: ripe.x, y: ripe.y };
-          v.targetX = ripe.x + 0.5;
-          v.targetY = ripe.y + 0.5;
-          v.state = 'MOVING';
-          return;
-        }
-        const emptyFarm = this.findNearbyTile(grid, tribe.homeTile.x, tribe.homeTile.y, 16, (t) => {
-          return t.tribeOwnerId === tribe.id && t.structure === 'farmland' && t.resource === 'none';
-        });
-        if (emptyFarm) {
-          v.goal = 'FARM_PLANT';
-          v.goalTile = { x: emptyFarm.x, y: emptyFarm.y };
-          v.targetX = emptyFarm.x + 0.5;
-          v.targetY = emptyFarm.y + 0.5;
-          v.state = 'MOVING';
-          return;
-        }
-      }
-
-      if (tribe.stockpile.wheat >= 2 && seed % 3 === 1) {
-        const oven = this.findNearbyTile(grid, tribe.homeTile.x, tribe.homeTile.y, 14, (t) => {
-          return t.tribeOwnerId === tribe.id && t.prop === 'oven';
-        });
-        if (oven) {
-          v.goal = 'COOK';
-          v.goalTile = { x: oven.x, y: oven.y };
-          v.targetX = oven.x + 0.5;
-          v.targetY = oven.y + 0.5;
-          v.state = 'MOVING';
-          return;
-        }
-      }
-
-      if (tribe.id === 'penempa') {
-        if (tribe.stockpile.ore >= 2 && seed % 2 === 0) {
-          const smelter = this.findNearbyTile(grid, tribe.homeTile.x, tribe.homeTile.y, 16, (t) => {
-            return t.tribeOwnerId === tribe.id && (t.prop === 'smelter' || t.prop === 'blast_furnace');
-          });
-          if (smelter) {
-            v.goal = 'SMELT';
-            v.goalTile = { x: smelter.x, y: smelter.y };
-            v.targetX = smelter.x + 0.5;
-            v.targetY = smelter.y + 0.5;
-            v.carryingItem = 'ore';
-            v.state = 'MOVING';
-            return;
-          }
-        }
-        const oreNode = this.findNearbyTile(grid, tribe.homeTile.x, tribe.homeTile.y, 24, (t) => {
-          return t.resource === 'ore_deposit';
-        });
-        if (oreNode) {
-          v.goal = 'MINE';
-          v.goalTile = { x: oreNode.x, y: oreNode.y };
-          v.targetX = oreNode.x + 0.5;
-          v.targetY = oreNode.y + 0.5;
+        if (spot) {
+          v.goal = 'REFOREST';
+          v.goalTile = { x: spot.x, y: spot.y };
+          v.targetX = spot.x + 0.5;
+          v.targetY = spot.y + 0.5;
           v.state = 'MOVING';
           return;
         }
       }
     }
 
+    // 4. Farming & harvesting
+    if (seed % 3 === 2 || tribe.id === 'hilir') {
+      const ripe = this.findNearbyTile(grid, tribe.homeTile.x, tribe.homeTile.y, 18, (t) => {
+        return t.tribeOwnerId === tribe.id && t.structure === 'farmland' && t.resource === 'wheat';
+      });
+      if (ripe) {
+        v.goal = 'FARM_HARVEST';
+        v.goalTile = { x: ripe.x, y: ripe.y };
+        v.targetX = ripe.x + 0.5;
+        v.targetY = ripe.y + 0.5;
+        v.state = 'MOVING';
+        return;
+      }
+      const emptyFarm = this.findNearbyTile(grid, tribe.homeTile.x, tribe.homeTile.y, 18, (t) => {
+        return t.tribeOwnerId === tribe.id && t.structure === 'farmland' && t.resource === 'none';
+      });
+      if (emptyFarm) {
+        v.goal = 'FARM_PLANT';
+        v.goalTile = { x: emptyFarm.x, y: emptyFarm.y };
+        v.targetX = emptyFarm.x + 0.5;
+        v.targetY = emptyFarm.y + 0.5;
+        v.state = 'MOVING';
+        return;
+      }
+    }
+
+    // 5. Cooking bread
+    if (tribe.stockpile.wheat >= 2 && seed % 3 === 1) {
+      const oven = this.findNearbyTile(grid, tribe.homeTile.x, tribe.homeTile.y, 16, (t) => {
+        return t.tribeOwnerId === tribe.id && t.prop === 'oven';
+      });
+      if (oven) {
+        v.goal = 'COOK';
+        v.goalTile = { x: oven.x, y: oven.y };
+        v.targetX = oven.x + 0.5;
+        v.targetY = oven.y + 0.5;
+        v.state = 'MOVING';
+        return;
+      }
+    }
+
+    // 6. Smelting iron
+    if (tribe.stockpile.ore >= 2) {
+      const smelter = this.findNearbyTile(grid, tribe.homeTile.x, tribe.homeTile.y, 18, (t) => {
+        return t.tribeOwnerId === tribe.id && (t.prop === 'smelter' || t.prop === 'blast_furnace');
+      });
+      if (smelter) {
+        v.goal = 'SMELT';
+        v.goalTile = { x: smelter.x, y: smelter.y };
+        v.targetX = smelter.x + 0.5;
+        v.targetY = smelter.y + 0.5;
+        v.carryingItem = 'ore';
+        v.state = 'MOVING';
+        return;
+      }
+    }
+
+    // Fallback: still actively chop/mine/patrol so neighbors never sit frozen
+    const fallbackTree = this.findNearbyTile(grid, tribe.homeTile.x, tribe.homeTile.y, 28, (t) => {
+      return !t.tribeOwnerId && (t.resource === 'tree_large' || t.resource === 'tree_small');
+    });
+    if (fallbackTree) {
+      v.goal = 'CHOP';
+      v.goalTile = { x: fallbackTree.x, y: fallbackTree.y };
+      v.targetX = fallbackTree.x + 0.5;
+      v.targetY = fallbackTree.y + 0.5;
+      v.state = 'MOVING';
+      return;
+    }
+
     v.goal = 'IDLE';
     v.goalTile = null;
-    v.targetX = tribe.homeTile.x + ((seed % 7) - 3) + 0.5;
-    v.targetY = tribe.homeTile.y + (((seed * 3) % 7) - 3) + 0.5;
+    v.targetX = tribe.homeTile.x + ((seed % 9) - 4) + 0.5;
+    v.targetY = tribe.homeTile.y + (((seed * 3) % 9) - 4) + 0.5;
     v.carryingItem = null;
     v.state = 'MOVING';
+  }
+
+  private planAutonomousTribeHouse(grid: GridSystem, tribe: TribeState): void {
+    const W = 5;
+    const H = 4;
+    for (let r = 8; r <= 20; r += 3) {
+      for (let a = 0; a < 8; a++) {
+        const ang = (a / 8) * Math.PI * 2;
+        const bx = Math.round(tribe.homeTile.x + Math.cos(ang) * r);
+        const by = Math.round(tribe.homeTile.y + Math.sin(ang) * r);
+        let ok = true;
+        for (let dy = -1; dy <= H && ok; dy++) {
+          for (let dx = -1; dx <= W && ok; dx++) {
+            const tile = grid.getTile(bx + dx, by + dy);
+            if (!tile || tile.terrain !== 'grass' || tile.structure !== 'none' || tile.prop !== 'none') {
+              ok = false;
+            }
+          }
+        }
+        if (ok) {
+          for (let dy = 0; dy < H; dy++) {
+            for (let dx = 0; dx < W; dx++) {
+              const tx = bx + dx;
+              const ty = by + dy;
+              const isBorder = dx === 0 || dx === W - 1 || dy === 0 || dy === H - 1;
+              const isDoor = dy === H - 1 && dx === 2;
+              if (isDoor) {
+                tribe.pendingBuilds.push({ x: tx, y: ty, structure: 'door_wood', resource: 'none' });
+              } else if (isBorder) {
+                tribe.pendingBuilds.push({ x: tx, y: ty, structure: 'wall_wood', resource: 'none' });
+              } else {
+                tribe.pendingBuilds.push({ x: tx, y: ty, structure: 'floor_wood', resource: 'none' });
+              }
+            }
+          }
+          tribe.pendingBuilds.push({ x: bx + 1, y: by + 1, prop: 'bed' });
+          tribe.pendingBuilds.push({ x: bx + 3, y: by + 1, prop: 'bed' });
+          tribe.pendingBuilds.push({ x: bx + 2, y: by + 1, prop: 'crate' });
+          return;
+        }
+      }
+    }
   }
 
   private completeTribeNpcGoal(

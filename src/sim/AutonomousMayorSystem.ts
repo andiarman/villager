@@ -127,15 +127,18 @@ export class AutonomousMayorSystem {
       }
     }
 
-    // 5. Housing expansion if beds <= villagers.length
+    // 4b. Furnish any existing house floors that lack beds, crates, or flower pots
+    this.furnishExistingHouses(ctx);
+
+    // 5. Housing expansion (6x5 cottage with 2-tile clear buffer) if beds <= villagers.length + 1
     if (
-      bedCount <= ctx.villagers.length &&
-      ctx.stockpile.wood >= 24 &&
+      bedCount <= ctx.villagers.length + 1 &&
+      ctx.stockpile.wood >= 50 &&
       ctx.dayCount - this.lastHouseBuildDay >= 1
     ) {
       if (this.tryPlanHouse(ctx)) {
         this.lastHouseBuildDay = ctx.dayCount;
-        ctx.addWorldLog('build', 'Desa merencanakan pembangunan rumah baru.');
+        ctx.addWorldLog('build', 'Desa membangun rumah baru lengkap dengan kasur & perabot.');
       }
     }
 
@@ -165,10 +168,11 @@ export class AutonomousMayorSystem {
       }
     }
 
-    // 6b. Desire Paths Auto-Paving
-    if (ctx.stockpile.ore >= 3) {
-      const hotspots = ctx.influenceSystem.getHighTrafficTiles(44, 4);
+    // 6b. Desire Paths Auto-Paving (only pave if cardinally adjacent to an existing road/door so roads never look scattered!)
+    if (ctx.stockpile.ore >= 6) {
+      const hotspots = ctx.influenceSystem.getHighTrafficTiles(48, 4);
       for (const spot of hotspots) {
+        if (spot.x >= 34 && spot.y >= 33 && spot.y <= 35) continue;
         const tile = ctx.grid.getTile(spot.x, spot.y);
         if (
           tile &&
@@ -179,37 +183,65 @@ export class AutonomousMayorSystem {
           !tile.tribeOwnerId &&
           ctx.fogSystem.isExplored(spot.x, spot.y)
         ) {
-          ctx.queueTool('build_road', spot.x, spot.y);
+          const adjConnected =
+            ctx.grid.getTile(spot.x + 1, spot.y)?.structure === 'road_stone' ||
+            ctx.grid.getTile(spot.x - 1, spot.y)?.structure === 'road_stone' ||
+            ctx.grid.getTile(spot.x, spot.y + 1)?.structure === 'road_stone' ||
+            ctx.grid.getTile(spot.x, spot.y - 1)?.structure === 'road_stone' ||
+            ctx.grid.getTile(spot.x, spot.y - 1)?.structure === 'door_wood';
+          if (adjConnected) {
+            ctx.queueTool('build_road', spot.x, spot.y);
+            break;
+          }
         }
       }
     }
 
-    // 7. Industry & Pinnacle buildings
-    if (ovenCount === 0 && ctx.stockpile.wood >= 2 && ctx.stockpile.ore >= 1) {
+    let activeWatchtowerTasks = 0;
+    let activeOvenTasks = 0;
+    let activeSmelterTasks = 0;
+    let activeAnvilTasks = 0;
+    let activeBlastTasks = 0;
+    let activeWatermillTasks = 0;
+    let activeCovenantTasks = 0;
+    for (const task of ctx.taskManager.getAllTasks()) {
+      if (task.type === 'build_watchtower') activeWatchtowerTasks++;
+      else if (task.type === 'build_oven') activeOvenTasks++;
+      else if (task.type === 'build_smelter') activeSmelterTasks++;
+      else if (task.type === 'build_anvil') activeAnvilTasks++;
+      else if (task.type === 'build_blast_furnace') activeBlastTasks++;
+      else if (task.type === 'build_watermill') activeWatermillTasks++;
+      else if (task.type === 'build_covenant_hall') activeCovenantTasks++;
+    }
+
+    // 7. Industry & Pinnacle buildings (strictly check pending tasks so we never spam!)
+    if (ovenCount === 0 && activeOvenTasks === 0 && ctx.stockpile.wood >= 2 && ctx.stockpile.ore >= 1) {
       this.placeNearVillage(ctx, 'build_oven', 32, 28, 6);
     }
     if (ctx.tierStatus.tier >= 2) {
-      if (smelterCount === 0 && ctx.stockpile.wood >= 3 && ctx.stockpile.ore >= 3) {
-        this.placeNearVillage(ctx, 'build_smelter', 35, 29, 8);
+      if (smelterCount === 0 && activeSmelterTasks === 0 && ctx.stockpile.wood >= 3 && ctx.stockpile.ore >= 3) {
+        this.placeNearVillage(ctx, 'build_smelter', 36, 29, 8);
       }
-      if (anvilCount === 0 && ctx.stockpile.wood >= 2 && ctx.stockpile.ironIngot >= 2) {
-        this.placeNearVillage(ctx, 'build_anvil', 36, 29, 8);
+      if (anvilCount === 0 && activeAnvilTasks === 0 && ctx.stockpile.wood >= 2 && ctx.stockpile.ironIngot >= 2) {
+        this.placeNearVillage(ctx, 'build_anvil', 37, 29, 8);
       }
     }
-    if (watchtowerCount === 0 && ctx.stockpile.wood >= 4 && ctx.stockpile.ore >= 2) {
+    if (watchtowerCount === 0 && activeWatchtowerTasks === 0 && ctx.stockpile.wood >= 4 && ctx.stockpile.ore >= 2) {
       this.placeNearVillage(ctx, 'build_watchtower', 20, 30, 8);
     }
     if (
       blastFurnaceCount === 0 &&
+      activeBlastTasks === 0 &&
       ctx.stockpile.ancientBlueprint >= 1 &&
       ctx.stockpile.wood >= 6 &&
       ctx.stockpile.ore >= 6 &&
       ctx.stockpile.ironIngot >= 3
     ) {
-      this.placeNearVillage(ctx, 'build_blast_furnace', 37, 27, 10);
+      this.placeNearVillage(ctx, 'build_blast_furnace', 38, 27, 10);
     }
     if (
       watermillCount === 0 &&
+      activeWatermillTasks === 0 &&
       ctx.stockpile.ancientBlueprint >= 1 &&
       ctx.stockpile.wood >= 6 &&
       ctx.stockpile.ore >= 4 &&
@@ -219,6 +251,7 @@ export class AutonomousMayorSystem {
     }
     if (
       covenantHallCount === 0 &&
+      activeCovenantTasks === 0 &&
       ctx.tierStatus.tier >= 5 &&
       ctx.stockpile.ancientBlueprint >= 2 &&
       ctx.stockpile.ancientEmber >= 2 &&
@@ -226,7 +259,7 @@ export class AutonomousMayorSystem {
       ctx.stockpile.ore >= 8 &&
       ctx.stockpile.ironIngot >= 4
     ) {
-      this.placeNearVillage(ctx, 'build_covenant_hall', 29, 38, 12);
+      this.placeNearVillage(ctx, 'build_covenant_hall', 29, 40, 12);
     }
 
     // 7b. Map-wide autonomous gathering (trees, ore, cinder, berries, ruins across loaded chunks!)
@@ -295,14 +328,75 @@ export class AutonomousMayorSystem {
     }
   }
 
+  private furnishExistingHouses(ctx: MayorContext): void {
+    if (ctx.stockpile.wood < 1) return;
+    const tasks = ctx.taskManager.getAllTasks();
+    let queued = 0;
+
+    for (let y = 6; y <= 58 && queued < 2; y++) {
+      for (let x = 6; x <= 58 && queued < 2; x++) {
+        // Never overwrite or clutter the starter main house
+        if (x >= 24 && x <= 33 && y >= 27 && y <= 33) continue;
+
+        const t = ctx.grid.getTile(x, y);
+        if (!t || t.tribeOwnerId || t.structure !== 'floor_wood' || t.prop !== 'none') continue;
+
+        // Place furniture neatly against a wall only, keeping central aisle & doors clear
+        const touchesWall =
+          ctx.grid.getTile(x, y - 1)?.structure === 'wall_wood' ||
+          ctx.grid.getTile(x - 1, y)?.structure === 'wall_wood' ||
+          ctx.grid.getTile(x + 1, y)?.structure === 'wall_wood';
+        if (!touchesWall) continue;
+
+        const nearDoor =
+          ctx.grid.getTile(x, y + 1)?.structure === 'door_wood' ||
+          ctx.grid.getTile(x, y - 1)?.structure === 'door_wood' ||
+          ctx.grid.getTile(x + 1, y)?.structure === 'door_wood' ||
+          ctx.grid.getTile(x - 1, y)?.structure === 'door_wood';
+        if (nearDoor) continue;
+
+        let nearbyBeds = 0;
+        let nearbyCrates = 0;
+        let nearbyPots = 0;
+        for (let dy = -3; dy <= 3; dy++) {
+          for (let dx = -3; dx <= 3; dx++) {
+            const nt = ctx.grid.getTile(x + dx, y + dy);
+            if (!nt) continue;
+            if (nt.prop === 'bed') nearbyBeds++;
+            if (nt.prop === 'crate') nearbyCrates++;
+            if (nt.prop === 'flower_pot') nearbyPots++;
+          }
+        }
+        // Also count queued furniture tasks in radius 3 so we never double-queue!
+        for (const task of tasks) {
+          if (Math.abs(task.targetX - x) <= 3 && Math.abs(task.targetY - y) <= 3) {
+            if (task.type === 'build_bed') nearbyBeds++;
+            else if (task.type === 'build_crate') nearbyCrates++;
+            else if (task.type === 'build_flower_pot') nearbyPots++;
+          }
+        }
+
+        if (nearbyBeds < 2 && ctx.stockpile.wood >= 3) {
+          if (ctx.queueTool('build_bed', x, y)) queued++;
+        } else if (nearbyCrates === 0 && ctx.stockpile.wood >= 2) {
+          if (ctx.queueTool('build_crate', x, y)) queued++;
+        } else if (nearbyPots === 0 && ctx.stockpile.wood >= 1) {
+          if (ctx.queueTool('build_flower_pot', x, y)) queued++;
+        }
+      }
+    }
+  }
+
   private tryPlanHouse(ctx: MayorContext): boolean {
+    const W = 6;
+    const H = 5;
     let bestSite: { x: number; y: number; score: number } | null = null;
-    for (let r = 8; r <= 44; r += 3) {
-      for (let angleIdx = 0; angleIdx < 12; angleIdx++) {
-        const angle = (angleIdx / 12) * Math.PI * 2;
+    for (let r = 10; r <= 44; r += 3) {
+      for (let angleIdx = 0; angleIdx < 16; angleIdx++) {
+        const angle = (angleIdx / 16) * Math.PI * 2;
         const bx = Math.round(30 + Math.cos(angle) * r);
         const by = Math.round(30 + Math.sin(angle) * r);
-        if (this.isFlatBuildableRect(ctx, bx, by, 4, 4)) {
+        if (this.isFlatBuildableRect(ctx, bx, by, W, H)) {
           const s = ctx.influenceSystem.scoreResidentialSite(ctx.grid, bx, by);
           if (!bestSite || s > bestSite.score) {
             bestSite = { x: bx, y: by, score: s };
@@ -313,12 +407,15 @@ export class AutonomousMayorSystem {
     }
     if (!bestSite) return false;
     const { x: bx, y: by } = bestSite;
-    for (let dy = 0; dy < 4; dy++) {
-      for (let dx = 0; dx < 4; dx++) {
+
+    // Build floor, perimeter walls + door, and entrance torch (furnishExistingHouses adds beds/crates/pots on floor_wood)
+    ctx.queueTool('build_torch', bx + 1, by + H);
+    for (let dy = 0; dy < H; dy++) {
+      for (let dx = 0; dx < W; dx++) {
         const tx = bx + dx;
         const ty = by + dy;
-        const isBorder = dx === 0 || dx === 3 || dy === 0 || dy === 3;
-        const isDoor = dy === 3 && dx === 1;
+        const isBorder = dx === 0 || dx === W - 1 || dy === 0 || dy === H - 1;
+        const isDoor = dy === H - 1 && dx === 2;
         if (isDoor) {
           ctx.queueTool('build_door', tx, ty);
         } else if (isBorder) {
@@ -328,24 +425,22 @@ export class AutonomousMayorSystem {
         }
       }
     }
-    ctx.queueTool('build_bed', bx + 1, by + 1);
-    ctx.queueTool('build_bed', bx + 2, by + 1);
-    ctx.queueTool('build_torch', bx + 1, by + 4);
     return true;
   }
 
   private isFlatBuildableRect(ctx: MayorContext, bx: number, by: number, w: number, h: number): boolean {
-    for (let dy = -1; dy <= h; dy++) {
-      for (let dx = -1; dx <= w; dx++) {
+    // Enforce a strict 2-tile clear buffer around the entire house so it never fuses into other structures
+    for (let dy = -2; dy <= h + 1; dy++) {
+      for (let dx = -2; dx <= w + 1; dx++) {
         const tx = bx + dx;
         const ty = by + dy;
+        // Keep merchant road & parking corridor clear
+        if (tx >= 34 && ty >= 33 && ty <= 35) return false;
         if (!ctx.fogSystem.isExplored(tx, ty)) return false;
         const tile = ctx.grid.getTile(tx, ty);
         if (!tile || tile.terrain !== 'grass' || tile.tribeOwnerId) return false;
-        if (dx >= 0 && dx < w && dy >= 0 && dy < h) {
-          if (tile.structure !== 'none' || tile.resource !== 'none' || tile.prop !== 'none') {
-            return false;
-          }
+        if (tile.structure !== 'none' || tile.resource !== 'none' || tile.prop !== 'none') {
+          return false;
         }
       }
     }
@@ -458,25 +553,25 @@ export class AutonomousMayorSystem {
   }
 
   private planInterCityHighways(ctx: MayorContext): void {
-    if (ctx.stockpile.ore < 2 && ctx.stockpile.wood < 4) return;
+    if (ctx.stockpile.wood < 30 || ctx.stockpile.ore < 8) return;
     if (ctx.tribes.length === 0) return;
 
     const targetTribe = ctx.tribes[ctx.dayCount % ctx.tribes.length];
-    const sx = 30;
-    const sy = 34;
+    const sx = 29;
+    const sy = 36;
     const tx = targetTribe.homeTile.x;
     const ty = targetTribe.homeTile.y;
-    const steps = Math.max(1, Math.round(Math.hypot(tx - sx, ty - sy)));
 
-    let queued = 0;
-    for (let s = 4; s <= steps - 6 && queued < 2; s++) {
-      const t = s / steps;
-      const wx = Math.round(sx + (tx - sx) * t);
-      const wy = Math.round(sy + (ty - sy) * t);
-      const tile = ctx.grid.getTile(wx, wy);
+    // Purely orthogonal L-shaped highway (X first, then Y) so every road_stone connects cardinally!
+    const stepX = tx >= sx ? 1 : -1;
+    for (let x = sx; x !== tx; x += stepX) {
+      if (x >= 34 && sy >= 33 && sy <= 35) continue;
+      const tile = ctx.grid.getTile(x, sy);
       if (!tile || tile.tribeOwnerId) continue;
+      if (tile.structure === 'road_stone' || tile.structure === 'bridge_wood') continue;
       if (tile.terrain === 'water' && tile.structure === 'none' && ctx.stockpile.wood >= 2) {
-        if (ctx.queueTool('build_bridge', wx, wy)) queued++;
+        ctx.queueTool('build_bridge', x, sy);
+        return;
       } else if (
         tile.terrain !== 'water' &&
         tile.structure === 'none' &&
@@ -484,7 +579,30 @@ export class AutonomousMayorSystem {
         tile.resource === 'none' &&
         ctx.stockpile.ore >= 1
       ) {
-        if (ctx.queueTool('build_road', wx, wy)) queued++;
+        ctx.queueTool('build_road', x, sy);
+        return;
+      }
+    }
+
+    const stepY = ty >= sy ? 1 : -1;
+    for (let y = sy; y !== ty; y += stepY) {
+      if (Math.abs(y - ty) <= 5) break;
+      if (tx >= 34 && y >= 33 && y <= 35) continue;
+      const tile = ctx.grid.getTile(tx, y);
+      if (!tile || tile.tribeOwnerId) continue;
+      if (tile.structure === 'road_stone' || tile.structure === 'bridge_wood') continue;
+      if (tile.terrain === 'water' && tile.structure === 'none' && ctx.stockpile.wood >= 2) {
+        ctx.queueTool('build_bridge', tx, y);
+        return;
+      } else if (
+        tile.terrain !== 'water' &&
+        tile.structure === 'none' &&
+        tile.prop === 'none' &&
+        tile.resource === 'none' &&
+        ctx.stockpile.ore >= 1
+      ) {
+        ctx.queueTool('build_road', tx, y);
+        return;
       }
     }
   }
