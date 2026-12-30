@@ -8,12 +8,12 @@ export interface SerializedFogChunk {
 
 export class FogOfWarSystem {
   private readonly chunks = new Map<string, Uint8Array>();
-  public allRevealed = false;
+  public allRevealed = true;
   public revision = 1;
 
   public reset(): void {
     this.chunks.clear();
-    this.allRevealed = false;
+    this.allRevealed = true;
     this.revision++;
   }
 

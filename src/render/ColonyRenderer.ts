@@ -312,6 +312,7 @@ export class ColonyRenderer {
       this.uiOverlayLayer
     );
     app.stage.addChild(this.worldContainer);
+    this.fogLayer.visible = false;
 
     this.camera = new CameraController(this.worldContainer, app.canvas);
     this.camera.centerOnTile(28, 31, this.hostElement.clientWidth, this.hostElement.clientHeight);
@@ -497,10 +498,6 @@ export class ColonyRenderer {
             return;
           }
         }
-      }
-      const tile = this.screenToTile(e.clientX, e.clientY);
-      if (tile) {
-        this.engine.queueGatherAtTile(tile.x, tile.y);
       }
     }
   }

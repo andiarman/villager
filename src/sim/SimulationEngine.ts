@@ -134,7 +134,7 @@ export class SimulationEngine {
   private cameraFocusX = 30;
   private cameraFocusY = 30;
   private autoMaintainEnabled = true;
-  private observerMode = false;
+  private observerMode = true;
   private marketSaturation: Record<string, number> = {};
   private villageTier = 1;
   private tickCount = 0;
@@ -148,6 +148,7 @@ export class SimulationEngine {
   private socialHappinessBonus = 0;
   private demographicStats: DemographicStats = {
     totalBirths: 0,
+    totalMarriages: 0,
     deathsStarvation: 0,
     deathsCold: 0,
     deathsOldAge: 0,
@@ -929,6 +930,18 @@ export class SimulationEngine {
       this.merchantTicksLeft -= deltaTick;
       if (this.merchantTicksLeft <= 0) {
         this.merchantTicksLeft = MERCHANT_ROTATION_TICKS;
+        // Merchant also trades with a neighbor city on rotation
+        const tribes = this.tribeSystem.tribes;
+        if (tribes.length > 0) {
+          const target = tribes[this.dayCount % tribes.length];
+          if (target.stockpile.bread >= 12) {
+            target.stockpile.bread -= 4;
+            target.stockpile.coins += Math.max(4, Math.round(8 * this.economySystem.inflationRate));
+          } else if (target.stockpile.coins >= 10) {
+            target.stockpile.coins -= 10;
+            target.stockpile.bread += 5;
+          }
+        }
         this.merchantSystem.startDeparture();
       }
     } else {
@@ -1479,7 +1492,7 @@ export class SimulationEngine {
       }
     }
 
-    // 3. Natural Birth & Migration
+    // 3. Natural Birth & Migration (married couples greatly boost birth rate)
     const maxV = getMaxVillagersForTier(this.villageTier);
     if (pop >= maxV) return;
 
@@ -1493,10 +1506,12 @@ export class SimulationEngine {
     }
     if (beds <= pop) return;
 
+    const marriedCount = this.world.entities.filter((v) => Boolean(v.spouseId)).length;
     const happiness = this.computeHappiness();
-    if (pop > 0 && this.stockpile.bread >= pop * 4 && happiness >= 65) {
+    if (pop > 0 && this.stockpile.bread >= Math.max(4, pop * 2) && happiness >= 60) {
+      const birthChance = marriedCount >= 2 ? 62 : 35;
       const birthRoll = (this.dayCount * 31 + pop * 7) % 100;
-      if (birthRoll < 38) {
+      if (birthRoll < birthChance) {
         const child = this.spawnVillagerEntity('CHILD', 0, birthSpot ?? { x: 28.5, y: 31.5 });
         this.demographicStats.totalBirths += 1;
         this.economySystem.addLog(
@@ -1592,6 +1607,13 @@ export class SimulationEngine {
           : cause === 'old_age'
             ? 'usia tua'
             : 'wabah penyakit';
+    if (v.spouseId) {
+      for (const other of this.world.entities) {
+        if (other.id === v.spouseId) {
+          other.spouseId = null;
+        }
+      }
+    }
     this.economySystem.addLog(this.dayCount, 'death', `${v.name} meninggal karena ${reasonText}.`);
     this.socialHappinessBonus = Math.max(-20, this.socialHappinessBonus - 8);
     this.world.remove(v);
@@ -1613,6 +1635,24 @@ export class SimulationEngine {
           b.socialCooldownUntilTick = this.tickCount + 180;
           const bonus = a.trait === 'CHEERFUL' || b.trait === 'CHEERFUL' ? 4 : 2;
           this.socialHappinessBonus = Math.min(25, this.socialHappinessBonus + bonus);
+          if (
+            a.lifeStage === 'ADULT' &&
+            b.lifeStage === 'ADULT' &&
+            !a.spouseId &&
+            !b.spouseId &&
+            ((this.tickCount + a.name.length + b.name.length) % 100) < 28
+          ) {
+            a.spouseId = b.id;
+            b.spouseId = a.id;
+            this.demographicStats.totalMarriages = (this.demographicStats.totalMarriages ?? 0) + 1;
+            this.socialHappinessBonus = Math.min(25, this.socialHappinessBonus + 6);
+            this.economySystem.addLog(
+              this.dayCount,
+              'marriage',
+              `Pernikahan: ${a.name} & ${b.name} resmi menikah!`
+            );
+            this.emitSound('tier_up');
+          }
           break;
         }
       }
@@ -2414,9 +2454,100 @@ export class SimulationEngine {
     return Math.min(100, 25 + bedScore + foodScore + this.socialHappinessBonus + hallBonus);
   }
 
+  public simulateOfflineCatchUp(elapsedMs: number): number {
+    if (elapsedMs < 3000) return 0;
+    const targetTicks = Math.min(7200, Math.floor(elapsedMs / 150));
+    if (targetTicks <= 0) return 0;
+    const startDay = this.dayCount;
+    for (let i = 0; i < targetTicks; i++) {
+      this.tickCount++;
+      this.stepOfflineTick();
+    }
+    const daysPassed = Math.max(0, this.dayCount - startDay);
+    this.economySystem.addLog(
+      this.dayCount,
+      'build',
+      `Simulasi offline: +${daysPassed} hari (${targetTicks} tick) berjalan otomatis.`
+    );
+    this.notify();
+    return targetTicks;
+  }
+
+  private stepOfflineTick(): void {
+    const dt = 1;
+    this.timeOfDay += dt / DAY_LENGTH_TICKS;
+    if (this.timeOfDay >= 1) {
+      this.timeOfDay -= 1;
+      this.dayCount += 1;
+      this.seasonSystem.advanceDay();
+      this.weatherSystem.onNewDay(this.seasonSystem.totalDays, this.seasonSystem.season);
+      this.runDailyForestRegeneration();
+      this.influenceSystem.decayDaily();
+      this.runDailyDemographics();
+      this.tribeSystem.tickDailyDemographics(
+        this.grid,
+        this.dayCount,
+        this.demographicStats,
+        (kind, text) => this.economySystem.addLog(this.dayCount, kind, text)
+      );
+      this.economySystem.evaluateInstant(
+        this.stockpile,
+        this.tribeSystem.tribes,
+        this.tribeSystem.regionalCaravans,
+        this.world.entities.length + this.tribeSystem.tribeVillagers.length,
+        this.countWorldTrees(),
+        this.dayCount,
+        true
+      );
+    }
+    this.tribeSystem.tickRegionalCaravans(this.grid, dt);
+    if (this.tickCount % 120 === 0) {
+      this.mayorSystem.tick({
+        grid: this.grid,
+        fogSystem: this.fogSystem,
+        influenceSystem: this.influenceSystem,
+        taskManager: this.taskManager,
+        stockpile: this.stockpile,
+        villagers: this.world.entities,
+        rooms: this.roomSystem.getRooms(),
+        tierStatus: this.progressionSystem.evaluateTierStatus(
+          this.villageTier,
+          this.roomSystem.getRooms(),
+          this.world.entities,
+          this.stockpile,
+          this.computeHappiness(),
+          this.hasPinnacleBuilding()
+        ),
+        outposts: this.outpostSystem.exportOutposts(),
+        merchantPhase: this.merchantSystem.phase,
+        tradeOffers: this.merchantSystem.getOffers(
+          this.tribeSystem,
+          this.marketSaturation,
+          this.economySystem.inflationRate
+        ),
+        tribes: this.tribeSystem.tribes,
+        dayCount: this.dayCount,
+        queueTool: (mode, x, y) => this.applyToolAtTile(mode, x, y),
+        upgradeTier: () => this.upgradeVillageTier(),
+        executeTrade: (offerId) => this.executeTrade(offerId),
+        sendTribute: (tribeId) => this.sendTribeTribute(tribeId),
+        addWorldLog: (kind: WorldLogKind, text: string) =>
+          this.economySystem.addLog(this.dayCount, kind, text),
+      });
+    }
+    const list = [...this.world.entities];
+    for (const v of list) {
+      this.updateVillagerNeeds(v, dt);
+      if (this.world.entities.includes(v)) {
+        this.updateVillagerAI(v, dt, this.tickCount % 5 === 0);
+      }
+    }
+  }
+
   public exportState(): SerializedSimState {
     return {
       version: 2,
+      lastSavedRealTimeMs: Date.now(),
       worldSeed: this.grid.seed,
       tickCount: this.tickCount,
       dayCount: this.dayCount,
@@ -2489,8 +2620,8 @@ export class SimulationEngine {
     this.weatherSystem.currentWeather = saved.weather ?? 'CLEAR';
     this.weatherSystem.cooldownDaysRemaining = saved.cooldownDaysRemaining ?? 0;
     this.winterFuelTicks = saved.winterFuelTicks ?? 0;
-    this.autoMaintainEnabled = saved.autoMaintainEnabled ?? true;
-    this.observerMode = saved.observerMode ?? false;
+    this.autoMaintainEnabled = true;
+    this.observerMode = true;
     this.marketSaturation = saved.marketSaturation ? { ...saved.marketSaturation } : {};
     this.economySystem.importState(saved.inflationRate, saved.economyHistory, saved.worldLog);
     this.demographicStats = saved.demographicStats
@@ -2537,50 +2668,43 @@ export class SimulationEngine {
       }
     }
 
-    for (const v of this.world.entities) {
-      const match = saved.villagers.find((sv) => sv.id === v.id);
-      if (match) {
-        v.position.x = match.position.x;
-        v.position.y = match.position.y;
-        v.skills = { ...match.skills };
-        v.priorities = { ...match.priorities };
-        v.hunger = match.hunger ?? 85;
-        v.energy = match.energy ?? 90;
-        v.warmth = match.warmth ?? 95;
-        v.health = match.health ?? 100;
-        v.ageDays = match.ageDays ?? 25 * DAYS_PER_YEAR;
-        v.lifeStage = match.lifeStage ?? 'ADULT';
-        v.isSick = match.isSick ?? false;
-        v.sickTicksRemaining = match.sickTicksRemaining ?? 0;
-        v.hasIronTool = match.hasIronTool ?? false;
-        v.toolDurability = match.toolDurability ?? (v.hasIronTool ? 150 : 0);
-        v.trait = match.trait ?? 'HARDWORKER';
-        v.guildId = match.guildId ?? 'general';
-        v.assignedOutpostId = match.assignedOutpostId ?? null;
-        v.chattingUntilTick = 0;
-        v.socialCooldownUntilTick = 0;
-        v.taskState = 'IDLE';
-        v.currentTaskId = null;
-        v.sleepTarget = null;
-        v.warmTarget = null;
-        v.path = [];
-      }
+    for (const existing of [...this.world.entities]) {
+      this.world.remove(existing);
+    }
+    for (const sv of saved.villagers) {
+      this.world.add({
+        id: sv.id,
+        name: sv.name,
+        variant: sv.variant,
+        position: { x: sv.position.x, y: sv.position.y },
+        skills: { ...sv.skills },
+        priorities: { ...sv.priorities },
+        hunger: sv.hunger ?? 85,
+        energy: sv.energy ?? 90,
+        warmth: sv.warmth ?? 95,
+        health: sv.health ?? 100,
+        ageDays: sv.ageDays ?? 25 * DAYS_PER_YEAR,
+        lifeStage: sv.lifeStage ?? 'ADULT',
+        isSick: sv.isSick ?? false,
+        sickTicksRemaining: sv.sickTicksRemaining ?? 0,
+        spouseId: sv.spouseId ?? null,
+        hasIronTool: sv.hasIronTool ?? false,
+        toolDurability: sv.toolDurability ?? (sv.hasIronTool ? 150 : 0),
+        trait: sv.trait ?? 'HARDWORKER',
+        guildId: sv.guildId ?? 'general',
+        assignedOutpostId: sv.assignedOutpostId ?? null,
+        chattingUntilTick: 0,
+        socialCooldownUntilTick: 0,
+        taskState: 'IDLE',
+        currentTaskId: null,
+        sleepTarget: null,
+        warmTarget: null,
+        path: [],
+      });
     }
 
-    if (saved.fogChunks) {
-      this.fogSystem.importFog(saved.fogChunks, saved.fogAllRevealed ?? false);
-    } else {
-      this.fogSystem.reset();
-      this.fogSystem.revealRadius(28.5, 30.5, 16);
-      for (const tile of this.grid.getAllTiles()) {
-        if (tile.prop === 'watchtower') {
-          this.fogSystem.revealRadius(tile.x + 0.5, tile.y + 0.5, 18);
-        }
-      }
-      for (const v of this.world.entities) {
-        this.fogSystem.revealRadius(v.position.x, v.position.y, 6);
-      }
-    }
+    this.fogSystem.reset();
+    this.fogSystem.allRevealed = true;
 
     this.roomSystem.recompute(this.grid);
     this.gridRevision++;

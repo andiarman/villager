@@ -229,10 +229,13 @@ export class AutonomousMayorSystem {
       this.placeNearVillage(ctx, 'build_covenant_hall', 29, 38, 12);
     }
 
-    // 8. Exploration & Outpost expansion
-    if (localTrees < 16 || localOre < 2) {
-      this.tryPlanExplore(ctx);
-    }
+    // 7b. Map-wide autonomous gathering (trees, ore, cinder, berries, ruins across loaded chunks!)
+    this.planMapWideGathering(ctx);
+
+    // 7c. Inter-city stone roads & bridges connecting our settlement to the 3 neighbor cities
+    this.planInterCityHighways(ctx);
+
+    // 8. Outpost expansion in Zona 2-3
     if (
       ctx.outposts.length < 12 &&
       ctx.stockpile.wood >= 6 &&
@@ -250,12 +253,12 @@ export class AutonomousMayorSystem {
         if (offer.receiveResource === 'coins') {
           const surplusThreshold =
             offer.giveResource === 'wood'
-              ? 40
+              ? 18
               : offer.giveResource === 'bread'
-                ? ctx.villagers.length * 4
+                ? ctx.villagers.length * 3
                 : offer.giveResource === 'ore'
-                  ? 22
-                  : 10;
+                  ? 10
+                  : 6;
           if (ctx.stockpile[offer.giveResource] >= surplusThreshold + offer.giveAmount) {
             ctx.executeTrade(offer.id);
             break;
@@ -264,8 +267,10 @@ export class AutonomousMayorSystem {
           const isFoodShort =
             (offer.receiveResource === 'bread' || offer.receiveResource === 'wheat') &&
             ctx.stockpile.bread < ctx.villagers.length * 2;
-          const isWoodShort = offer.receiveResource === 'wood' && ctx.stockpile.wood < 10;
-          if (isFoodShort || isWoodShort) {
+          const isWoodShort = offer.receiveResource === 'wood' && ctx.stockpile.wood < 16;
+          const isOreShort = offer.receiveResource === 'ore' && ctx.stockpile.ore < 6;
+          const isToolNeed = offer.receiveResource === 'ironTool' && ctx.stockpile.ironTool === 0;
+          if (isFoodShort || isWoodShort || isOreShort || isToolNeed) {
             ctx.executeTrade(offer.id);
             break;
           }
@@ -397,21 +402,89 @@ export class AutonomousMayorSystem {
     return false;
   }
 
-  private tryPlanExplore(ctx: MayorContext): void {
-    for (const task of ctx.taskManager.getAllTasks()) {
-      if (task.type === 'EXPLORE') return;
+  private planMapWideGathering(ctx: MayorContext): void {
+    let gatherActive = 0;
+    for (const t of ctx.taskManager.getAllTasks()) {
+      if (t.category === 'gather') gatherActive++;
     }
-    for (let r = 20; r <= 72; r += 8) {
-      for (let i = 0; i < 8; i++) {
-        const angle = ((ctx.dayCount + i) / 8) * Math.PI * 2;
-        const tx = Math.round(30 + Math.cos(angle) * r);
-        const ty = Math.round(30 + Math.sin(angle) * r);
-        if (!ctx.fogSystem.isExplored(tx, ty) && ctx.fogSystem.isWithinExploreRange(tx, ty, 80)) {
-          if (ctx.queueTool('explore', tx, ty)) {
-            ctx.addWorldLog('expedition', `Ekspedisi otonom dikirim ke (${tx}, ${ty}).`);
-            return;
-          }
+    if (gatherActive >= 6) return;
+
+    const candidates: { x: number; y: number; dist: number; kind: 'ruin' | 'cinder' | 'ore' | 'berry' | 'tree' }[] = [];
+    for (const chunk of ctx.grid.chunkSystem.getLoadedChunks()) {
+      for (const cell of chunk.cells) {
+        if (cell.tribeOwnerId) continue;
+        if (
+          cell.resource !== 'ancient_ruin' &&
+          cell.resource !== 'cinder_deposit' &&
+          cell.resource !== 'ore_deposit' &&
+          cell.resource !== 'berry_bush' &&
+          cell.resource !== 'tree_large' &&
+          cell.resource !== 'tree_small'
+        ) {
+          continue;
         }
+        const dist = Math.hypot(cell.x - 30, cell.y - 30);
+        if (dist > 110) continue;
+        const kind =
+          cell.resource === 'ancient_ruin'
+            ? 'ruin'
+            : cell.resource === 'cinder_deposit'
+              ? 'cinder'
+              : cell.resource === 'ore_deposit'
+                ? 'ore'
+                : cell.resource === 'berry_bush'
+                  ? 'berry'
+                  : 'tree';
+        candidates.push({ x: cell.x, y: cell.y, dist, kind });
+      }
+    }
+
+    // Prioritize ruins, cinder, ore, berries, and varied trees (not always the closest 1-tile spot)
+    candidates.sort((a, b) => {
+      const weight = (k: typeof a.kind) =>
+        k === 'ruin' ? -40 : k === 'cinder' ? -30 : k === 'ore' ? -18 : k === 'berry' ? -12 : 0;
+      return a.dist + weight(a.kind) - (b.dist + weight(b.kind));
+    });
+
+    let added = 0;
+    for (const c of candidates) {
+      if (added >= 3) break;
+      if (c.kind === 'tree' && ctx.stockpile.wood > 45) continue;
+      if (c.kind === 'ore' && ctx.stockpile.ore > 30) continue;
+      if (ctx.queueTool('gather', c.x, c.y)) {
+        added++;
+      }
+    }
+  }
+
+  private planInterCityHighways(ctx: MayorContext): void {
+    if (ctx.stockpile.ore < 2 && ctx.stockpile.wood < 4) return;
+    if (ctx.tribes.length === 0) return;
+
+    const targetTribe = ctx.tribes[ctx.dayCount % ctx.tribes.length];
+    const sx = 30;
+    const sy = 34;
+    const tx = targetTribe.homeTile.x;
+    const ty = targetTribe.homeTile.y;
+    const steps = Math.max(1, Math.round(Math.hypot(tx - sx, ty - sy)));
+
+    let queued = 0;
+    for (let s = 4; s <= steps - 6 && queued < 2; s++) {
+      const t = s / steps;
+      const wx = Math.round(sx + (tx - sx) * t);
+      const wy = Math.round(sy + (ty - sy) * t);
+      const tile = ctx.grid.getTile(wx, wy);
+      if (!tile || tile.tribeOwnerId) continue;
+      if (tile.terrain === 'water' && tile.structure === 'none' && ctx.stockpile.wood >= 2) {
+        if (ctx.queueTool('build_bridge', wx, wy)) queued++;
+      } else if (
+        tile.terrain !== 'water' &&
+        tile.structure === 'none' &&
+        tile.prop === 'none' &&
+        tile.resource === 'none' &&
+        ctx.stockpile.ore >= 1
+      ) {
+        if (ctx.queueTool('build_road', wx, wy)) queued++;
       }
     }
   }

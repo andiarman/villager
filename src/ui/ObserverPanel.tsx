@@ -71,6 +71,7 @@ const LOG_BADGE_COLOR: Record<WorldLogKind, string> = {
   birth: '#3f8a5b',
   death: '#635952',
   plague: '#7a8a32',
+  marriage: '#c95d7a',
 };
 
 export function ObserverPanel() {
@@ -126,6 +127,7 @@ export function ObserverPanel() {
         <div>{t.moneySupply}: <strong>{globalMoneySupply}</strong></div>
         <div>{t.goodsIndex}: <strong>{globalGoodsIndex}</strong></div>
         <div>{t.totalBirths}: <strong>{demographicStats.totalBirths}</strong></div>
+        <div>Pernikahan: <strong>{demographicStats.totalMarriages ?? 0}</strong></div>
         <div>
           {t.totalDeaths}:{' '}
           <strong>

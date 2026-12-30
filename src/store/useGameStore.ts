@@ -222,7 +222,7 @@ export const useGameStore = create<GameUIState>((set, get) => ({
   hudNotice: null,
   covenantCompleted: false,
   autoMaintainEnabled: true,
-  observerMode: false,
+  observerMode: true,
   observerPanelOpen: false,
   followTarget: null,
   inflationRate: 1.0,

@@ -147,6 +147,7 @@ export type DeathCause = 'starvation' | 'cold' | 'old_age' | 'plague';
 
 export interface DemographicStats {
   totalBirths: number;
+  totalMarriages?: number;
   deathsStarvation: number;
   deathsCold: number;
   deathsOldAge: number;
@@ -216,6 +217,7 @@ export interface TribeVillager {
   isSick: boolean;
   sickTicksRemaining: number;
   lifeStage: LifeStage;
+  spouseId?: string | null;
   workTicks: number;
   carryingItem?: CarryItemType | null;
   emote?: 'work' | 'chat' | 'rest' | 'music' | 'bread' | null;
@@ -314,6 +316,7 @@ export interface VillagerEntity {
   lifeStage: LifeStage;
   isSick: boolean;
   sickTicksRemaining: number;
+  spouseId?: string | null;
   hasIronTool: boolean;
   toolDurability: number; // 0..150
   trait: VillagerTrait;
@@ -406,7 +409,8 @@ export type WorldLogKind =
   | 'expedition'
   | 'birth'
   | 'death'
-  | 'plague';
+  | 'plague'
+  | 'marriage';
 
 export interface WorldLogEntry {
   readonly id: number;
@@ -500,6 +504,7 @@ export interface SimSnapshot {
 
 export interface SerializedSimState {
   version: 1 | 2;
+  lastSavedRealTimeMs?: number;
   worldSeed?: number;
   tickCount: number;
   dayCount: number;

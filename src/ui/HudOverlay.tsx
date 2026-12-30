@@ -1,10 +1,8 @@
 import { useState } from 'react';
 import type { RoomInfo, SimSpeed, WeatherType } from '../sim/types';
 import { useGameStore } from '../store/useGameStore';
-import { BuildPanel } from './BuildPanel';
 import { DevPanel } from './DevPanel';
 import { DiplomacyPanel } from './DiplomacyPanel';
-import { JobsPanel } from './JobsPanel';
 import { Minimap } from './Minimap';
 import { ObserverPanel } from './ObserverPanel';
 import { PixelIcon, type PixelIconName } from './PixelIcons';
@@ -87,7 +85,6 @@ export function HudOverlay() {
   const activeTaskCount = useGameStore((s) => s.activeTaskCount);
   const merchantPhase = useGameStore((s) => s.merchantPhase);
   const showGrid = useGameStore((s) => s.showGrid);
-  const observerMode = useGameStore((s) => s.observerMode);
   const observerPanelOpen = useGameStore((s) => s.observerPanelOpen);
   const followTarget = useGameStore((s) => s.followTarget);
   const colonyExtinct = useGameStore((s) => s.colonyExtinct);
@@ -97,7 +94,6 @@ export function HudOverlay() {
 
   const setSpeed = useGameStore((s) => s.setSpeed);
   const toggleGrid = useGameStore((s) => s.toggleGrid);
-  const toggleObserverMode = useGameStore((s) => s.toggleObserverMode);
   const setObserverPanelOpen = useGameStore((s) => s.setObserverPanelOpen);
   const setFollowTarget = useGameStore((s) => s.setFollowTarget);
   const reviveColonyPioneers = useGameStore((s) => s.reviveColonyPioneers);
@@ -121,57 +117,32 @@ export function HudOverlay() {
 
   return (
     <div className="hud-root" data-season={season}>
-      {/* Top-Left: Speed Controls + Compact Time & Weather Capsule + Observer Toggle */}
-      <div className="hud-top-left" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <PixelPanel className="speed-bar">
-            {SPEED_OPTIONS.map((opt) => (
-              <PixelButton
-                key={opt.value}
-                title={opt.title}
-                active={speed === opt.value}
-                className="speed-btn"
-                onClick={() => setSpeed(opt.value)}
-              >
-                <PixelIcon name={opt.icon} size={16} />
-                {opt.label && <span style={{ fontSize: 10, fontWeight: 700, marginLeft: 2 }}>{opt.label}</span>}
-              </PixelButton>
-            ))}
-          </PixelPanel>
-
-          <PixelPanel className="time-capsule">
-            <PixelIcon name={isNight ? 'moon' : 'sun'} size={18} />
-            <span>
-              Th.{year} • {SEASON_SHORT[lang][season]} {dayOfSeason}/12
-            </span>
-            <span title={WEATHER_LABELS[lang][weather]}>
-              <PixelIcon name={getWeatherIcon(weather, isNight)} size={18} />
-            </span>
-          </PixelPanel>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <PixelButton
-            className="tier-btn"
-            active={observerMode}
-            title={t.observerModeBtn}
-            onClick={toggleObserverMode}
-          >
-            <PixelIcon name="eye" size={16} />
-            <span>{observerMode ? t.observerModeActive : t.observerModeBtn}</span>
-          </PixelButton>
-
-          {observerMode && (
+      {/* Top-Left: Speed Controls + Compact Time & Weather Capsule (100% Observer Mode) */}
+      <div className="hud-top-left">
+        <PixelPanel className="speed-bar">
+          {SPEED_OPTIONS.map((opt) => (
             <PixelButton
-              className="grid-square-btn"
-              active={observerPanelOpen}
-              title={t.observerPanelTitle}
-              onClick={() => setObserverPanelOpen(!observerPanelOpen)}
+              key={opt.value}
+              title={opt.title}
+              active={speed === opt.value}
+              className="speed-btn"
+              onClick={() => setSpeed(opt.value)}
             >
-              <PixelIcon name="clipboard" size={16} />
+              <PixelIcon name={opt.icon} size={16} />
+              {opt.label && <span style={{ fontSize: 10, fontWeight: 700, marginLeft: 2 }}>{opt.label}</span>}
             </PixelButton>
-          )}
-        </div>
+          ))}
+        </PixelPanel>
+
+        <PixelPanel className="time-capsule">
+          <PixelIcon name={isNight ? 'moon' : 'sun'} size={18} />
+          <span>
+            Th.{year} • {SEASON_SHORT[lang][season]} {dayOfSeason}/12
+          </span>
+          <span title={WEATHER_LABELS[lang][weather]}>
+            <PixelIcon name={getWeatherIcon(weather, isNight)} size={18} />
+          </span>
+        </PixelPanel>
       </div>
 
       {/* Top-Center: Compact 4-Resource Bar + Warehouse Popover */}
@@ -277,7 +248,16 @@ export function HudOverlay() {
           >
             <PixelIcon name="crown" size={18} />
             <span>
-              {t.tier} {tierStatus.tier}
+              {tierStatus.tier === 1
+                ? 'Rumah'
+                : tierStatus.tier === 2
+                  ? 'Dusun'
+                  : tierStatus.tier === 3
+                    ? 'Desa'
+                    : tierStatus.tier === 4
+                      ? 'Kota'
+                      : 'Kota Persekutuan'}{' '}
+              (T{tierStatus.tier})
             </span>
           </PixelButton>
         </div>
@@ -294,27 +274,15 @@ export function HudOverlay() {
         <Minimap />
       </div>
 
-      {/* Left Vertical Dock: Bangun (hidden in Observer Mode), Pekerjaan (+badge), Berdagang (+status dot) */}
+      {/* Left Vertical Dock: Pure Observer Panels (Stats, Trade, Diplomacy) */}
       <div className="hud-left-rail">
-        {!observerMode && (
-          <PixelButton
-            className="rail-btn"
-            active={openPanel === 'build'}
-            title="Bangun & Aksi"
-            onClick={() => togglePanel('build')}
-          >
-            <PixelIcon name="house" size={24} />
-          </PixelButton>
-        )}
-
         <PixelButton
           className="rail-btn"
-          active={openPanel === 'jobs'}
-          title="Pekerjaan"
-          onClick={() => togglePanel('jobs')}
+          active={observerPanelOpen}
+          title={t.observerPanelTitle}
+          onClick={() => setObserverPanelOpen(!observerPanelOpen)}
         >
           <PixelIcon name="clipboard" size={24} />
-          {activeTaskCount > 0 && <span className="rail-badge">{activeTaskCount}</span>}
         </PixelButton>
 
         <PixelButton
@@ -461,9 +429,7 @@ export function HudOverlay() {
         )}
       </div>
 
-      {/* Side Panels (only 1 right-side panel open at a time) */}
-      {!observerMode && openPanel === 'build' && <BuildPanel />}
-      {openPanel === 'jobs' && <JobsPanel />}
+      {/* Side Panels (100% Observer Mode: no manual build/jobs control) */}
       {openPanel === 'trade' && <TradePanel />}
       {openPanel === 'diplomacy' && <DiplomacyPanel />}
       {openPanel === 'tier' && <TierPanel />}

@@ -424,7 +424,7 @@ body,
 /* Left Vertical Dock */
 .hud-left-rail {
   position: absolute;
-  top: 96px;
+  top: 68px;
   left: 10px;
   display: flex;
   flex-direction: column;

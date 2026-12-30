@@ -1261,8 +1261,22 @@ export class TribeSystem {
           }
         }
       }
-      if (members.length < 50 && tribe.stockpile.bread >= Math.max(12, members.length * 3)) {
-        if ((dayCount + tribe.id.length * 3) % 3 === 0) {
+      if (members.length < 50 && tribe.stockpile.bread >= Math.max(10, members.length * 2)) {
+        // Tribe marriages
+        const adults = members.filter((m) => m.lifeStage === 'ADULT' && !m.spouseId);
+        if (adults.length >= 2 && (dayCount + tribe.id.length) % 2 === 0) {
+          adults[0].spouseId = adults[1].id;
+          adults[1].spouseId = adults[0].id;
+          stats.totalMarriages = (stats.totalMarriages ?? 0) + 1;
+          addLog(
+            'marriage',
+            `Pernikahan di ${tribe.name}: ${adults[0].name} & ${adults[1].name} menikah!`
+          );
+        }
+
+        const marriedPairs = members.filter((m) => Boolean(m.spouseId)).length / 2;
+        const birthInterval = marriedPairs >= 1 ? 2 : 4;
+        if (dayCount % birthInterval === 0) {
           const idx = this.npcCounter++;
           const names = TRIBE_NAMES[tribe.id];
           const childName = names[idx % names.length];
@@ -1282,10 +1296,19 @@ export class TribeSystem {
             isSick: false,
             sickTicksRemaining: 0,
             lifeStage: 'CHILD',
+            spouseId: null,
             workTicks: 0,
           });
           stats.totalBirths++;
         }
+      }
+
+      // Autonomous Tribe City Growth based on real economy
+      if (tribe.expansionLevel < 4 && tribe.stockpile.wood >= 28 && tribe.stockpile.coins >= 40) {
+        tribe.stockpile.wood -= 15;
+        tribe.stockpile.coins -= 25;
+        this.addExpansionProgress(tribe.id, 5);
+        addLog('build', `${tribe.cityName ?? tribe.name} berkembang ke Tingkat ${tribe.expansionLevel}!`);
       }
     }
   }

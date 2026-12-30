@@ -70,14 +70,33 @@ export function App() {
 
     void saveManager
       .migrateLegacyLocalStorage()
-      .then(() => refreshSaveSlots())
+      .then(async () => {
+        const auto = await saveManager.loadSlot('autosave');
+        if (auto && engine.importState(auto)) {
+          if (auto.lastSavedRealTimeMs) {
+            engine.simulateOfflineCatchUp(Date.now() - auto.lastSavedRealTimeMs);
+          }
+        }
+        await refreshSaveSlots();
+      })
       .catch(() => {});
+
+    const autoSaveTimer = window.setInterval(() => {
+      void saveManager.saveSlot('autosave', engine.exportState()).catch(() => {});
+    }, 10000);
+
+    const onBeforeUnload = () => {
+      void saveManager.saveSlot('autosave', engine.exportState()).catch(() => {});
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
 
     return () => {
       renderer.setHoverRoomListener(null);
       renderer.setHoverBedListener(null);
       renderer.setPortraitsReadyListener(null);
       window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.clearInterval(autoSaveTimer);
       unbindNewDay();
       unbindAmbient();
       unbindSound();
