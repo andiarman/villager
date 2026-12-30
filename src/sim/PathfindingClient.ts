@@ -6,6 +6,8 @@ import type { WorkerFindPathMsg, WorkerPathResultMsg } from './pathfinding.worke
 const SLIDING_WINDOW_SIZE = 64;
 const HALF_WINDOW = SLIDING_WINDOW_SIZE / 2;
 const INTERMEDIATE_STEP = 26;
+const HPA_WINDOW_SIZE = 128;
+const HPA_HALF_WINDOW = HPA_WINDOW_SIZE / 2;
 
 export class PathfindingClient {
   private worker: Worker | null = null;
@@ -105,40 +107,54 @@ export class PathfindingClient {
     const sy = Math.floor(startY);
     const gx = Math.floor(goalX);
     const gy = Math.floor(goalY);
-    const needsIntermediate =
-      Math.abs(gx - sx) >= HALF_WINDOW - 3 || Math.abs(gy - sy) >= HALF_WINDOW - 3;
+    const dx = Math.abs(gx - sx);
+    const dy = Math.abs(gy - sy);
+    const useHpa = dx >= HALF_WINDOW - 3 || dy >= HALF_WINDOW - 3;
+
+    if (!this.worker) {
+      if (useHpa) {
+        const wp = this.findIntermediateWaypoint(grid, sx, sy, gx, gy);
+        if (!wp) {
+          onResult([], false);
+          return;
+        }
+        onResult(findPath(grid, startX, startY, wp.x, wp.y), true);
+      } else {
+        onResult(findPath(grid, startX, startY, gx, gy), false);
+      }
+      return;
+    }
+
+    const winSize = useHpa ? HPA_WINDOW_SIZE : SLIDING_WINDOW_SIZE;
+    const halfWin = useHpa ? HPA_HALF_WINDOW : HALF_WINDOW;
+    const needsMultiSegment = dx >= HPA_HALF_WINDOW - 4 || dy >= HPA_HALF_WINDOW - 4;
 
     let targetX = gx;
     let targetY = gy;
     let isIntermediate = false;
 
-    if (needsIntermediate) {
-      const wp = this.findIntermediateWaypoint(grid, sx, sy, gx, gy);
-      if (!wp) {
-        onResult([], false);
-        return;
-      }
-      targetX = wp.x;
-      targetY = wp.y;
+    if (needsMultiSegment) {
+      const dist = Math.hypot(gx - sx, gy - sy);
+      const step = Math.min(dist, HPA_HALF_WINDOW - 6);
+      targetX = Math.round(sx + ((gx - sx) / dist) * step);
+      targetY = Math.round(sy + ((gy - sy) / dist) * step);
       isIntermediate = true;
-    }
-
-    if (!this.worker) {
-      onResult(findPath(grid, startX, startY, targetX, targetY), isIntermediate);
-      return;
+    } else if (useHpa) {
+      // HPA* handles multi-cluster routing within 128x128; if > 32 tiles, allow chaining if needed
+      isIntermediate = Math.hypot(gx - sx, gy - sy) > 36;
     }
 
     const midX = isIntermediate ? sx : Math.floor((sx + targetX) / 2);
     const midY = isIntermediate ? sy : Math.floor((sy + targetY) / 2);
-    const originX = midX - HALF_WINDOW;
-    const originY = midY - HALF_WINDOW;
+    const originX = midX - halfWin;
+    const originY = midY - halfWin;
 
-    const walkable = new Uint8Array(SLIDING_WINDOW_SIZE * SLIDING_WINDOW_SIZE);
-    for (let ly = 0; ly < SLIDING_WINDOW_SIZE; ly++) {
+    const walkable = new Uint8Array(winSize * winSize);
+    for (let ly = 0; ly < winSize; ly++) {
       const wy = originY + ly;
-      for (let lx = 0; lx < SLIDING_WINDOW_SIZE; lx++) {
+      for (let lx = 0; lx < winSize; lx++) {
         const wx = originX + lx;
-        walkable[ly * SLIDING_WINDOW_SIZE + lx] = grid.isWalkable(wx, wy) ? 1 : 0;
+        walkable[ly * winSize + lx] = grid.isWalkable(wx, wy) ? 1 : 0;
       }
     }
 
@@ -149,8 +165,8 @@ export class PathfindingClient {
       requestId,
       originX,
       originY,
-      width: SLIDING_WINDOW_SIZE,
-      height: SLIDING_WINDOW_SIZE,
+      width: winSize,
+      height: winSize,
       walkable,
       startX,
       startY,

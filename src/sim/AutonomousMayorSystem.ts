@@ -1,5 +1,6 @@
 import type { FogOfWarSystem } from './FogOfWarSystem';
 import type { GridSystem } from './GridSystem';
+import type { InfluenceMapSystem } from './ai/InfluenceMapSystem';
 import type { TaskManager } from './TaskManager';
 import type {
   MerchantPhase,
@@ -18,6 +19,7 @@ import type {
 export interface MayorContext {
   readonly grid: GridSystem;
   readonly fogSystem: FogOfWarSystem;
+  readonly influenceSystem: InfluenceMapSystem;
   readonly taskManager: TaskManager;
   readonly stockpile: Stockpile;
   readonly villagers: readonly VillagerEntity[];
@@ -137,11 +139,11 @@ export class AutonomousMayorSystem {
       }
     }
 
-    // 6. Farmland expansion
+    // 6. Farmland expansion using Influence Zoning
     if (farmlandCount < ctx.villagers.length * 3) {
-      let added = 0;
-      for (let y = 18; y <= 26 && added < 3; y++) {
-        for (let x = 20; x <= 35 && added < 3; x++) {
+      const candidates: { x: number; y: number; score: number }[] = [];
+      for (let y = 16; y <= 32; y++) {
+        for (let x = 16; x <= 40; x++) {
           const tile = ctx.grid.getTile(x, y);
           if (
             tile &&
@@ -151,8 +153,33 @@ export class AutonomousMayorSystem {
             tile.prop === 'none' &&
             ctx.fogSystem.isExplored(x, y)
           ) {
-            if (ctx.queueTool('farm_plot', x, y)) added++;
+            candidates.push({ x, y, score: ctx.influenceSystem.scoreFarmlandSite(ctx.grid, x, y) });
           }
+        }
+      }
+      candidates.sort((a, b) => b.score - a.score);
+      let added = 0;
+      for (const c of candidates) {
+        if (added >= 3) break;
+        if (ctx.queueTool('farm_plot', c.x, c.y)) added++;
+      }
+    }
+
+    // 6b. Desire Paths Auto-Paving
+    if (ctx.stockpile.ore >= 3) {
+      const hotspots = ctx.influenceSystem.getHighTrafficTiles(44, 4);
+      for (const spot of hotspots) {
+        const tile = ctx.grid.getTile(spot.x, spot.y);
+        if (
+          tile &&
+          tile.terrain !== 'water' &&
+          tile.structure === 'none' &&
+          tile.resource === 'none' &&
+          tile.prop === 'none' &&
+          !tile.tribeOwnerId &&
+          ctx.fogSystem.isExplored(spot.x, spot.y)
+        ) {
+          ctx.queueTool('build_road', spot.x, spot.y);
         }
       }
     }
@@ -264,35 +291,42 @@ export class AutonomousMayorSystem {
   }
 
   private tryPlanHouse(ctx: MayorContext): boolean {
-    for (let r = 8; r <= 44; r += 2) {
+    let bestSite: { x: number; y: number; score: number } | null = null;
+    for (let r = 8; r <= 44; r += 3) {
       for (let angleIdx = 0; angleIdx < 12; angleIdx++) {
         const angle = (angleIdx / 12) * Math.PI * 2;
         const bx = Math.round(30 + Math.cos(angle) * r);
         const by = Math.round(30 + Math.sin(angle) * r);
         if (this.isFlatBuildableRect(ctx, bx, by, 4, 4)) {
-          for (let dy = 0; dy < 4; dy++) {
-            for (let dx = 0; dx < 4; dx++) {
-              const tx = bx + dx;
-              const ty = by + dy;
-              const isBorder = dx === 0 || dx === 3 || dy === 0 || dy === 3;
-              const isDoor = dy === 3 && dx === 1;
-              if (isDoor) {
-                ctx.queueTool('build_door', tx, ty);
-              } else if (isBorder) {
-                ctx.queueTool('build_wall', tx, ty);
-              } else {
-                ctx.queueTool('build_floor', tx, ty);
-              }
-            }
+          const s = ctx.influenceSystem.scoreResidentialSite(ctx.grid, bx, by);
+          if (!bestSite || s > bestSite.score) {
+            bestSite = { x: bx, y: by, score: s };
           }
-          ctx.queueTool('build_bed', bx + 1, by + 1);
-          ctx.queueTool('build_bed', bx + 2, by + 1);
-          ctx.queueTool('build_torch', bx + 1, by + 4);
-          return true;
+        }
+      }
+      if (bestSite) break;
+    }
+    if (!bestSite) return false;
+    const { x: bx, y: by } = bestSite;
+    for (let dy = 0; dy < 4; dy++) {
+      for (let dx = 0; dx < 4; dx++) {
+        const tx = bx + dx;
+        const ty = by + dy;
+        const isBorder = dx === 0 || dx === 3 || dy === 0 || dy === 3;
+        const isDoor = dy === 3 && dx === 1;
+        if (isDoor) {
+          ctx.queueTool('build_door', tx, ty);
+        } else if (isBorder) {
+          ctx.queueTool('build_wall', tx, ty);
+        } else {
+          ctx.queueTool('build_floor', tx, ty);
         }
       }
     }
-    return false;
+    ctx.queueTool('build_bed', bx + 1, by + 1);
+    ctx.queueTool('build_bed', bx + 2, by + 1);
+    ctx.queueTool('build_torch', bx + 1, by + 4);
+    return true;
   }
 
   private isFlatBuildableRect(ctx: MayorContext, bx: number, by: number, w: number, h: number): boolean {

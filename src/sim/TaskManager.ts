@@ -1,3 +1,4 @@
+import { combineConsiderations, curveLogistic, curvePolynomial } from './ai/UtilityMath';
 import type { JobCategory, TaskItem, TaskType } from './types';
 
 const TASK_META: Record<TaskType, { category: JobCategory; workTicks: number }> = {
@@ -82,6 +83,7 @@ export class TaskManager {
       isPreWinter: boolean;
       isLowIron: boolean;
       isSevereStorm: boolean;
+      lastTaskCategory?: JobCategory | null;
     }
   ): TaskItem | null {
     let bestLocal: TaskItem | null = null;
@@ -98,14 +100,25 @@ export class TaskManager {
         continue;
       }
 
-      let urgency = 16;
-      if (task.type === 'cook_bread') urgency = utilityCtx?.isLowFood ? 45 : 22;
-      else if (task.type === 'harvest_wheat') urgency = utilityCtx?.isPreWinter ? 40 : 20;
-      else if (task.type === 'SMELT_IRON') urgency = utilityCtx?.isLowIron ? 30 : 18;
-      else if (task.type === 'build_flower_pot' || task.type === 'build_fence') urgency = 4;
+      // 1. Urgency consideration [0..1]
+      let urgencyNorm = 0.45;
+      if (task.type === 'cook_bread') urgencyNorm = utilityCtx?.isLowFood ? 0.98 : 0.55;
+      else if (task.type === 'harvest_wheat') urgencyNorm = utilityCtx?.isPreWinter ? 0.92 : 0.52;
+      else if (task.type === 'SMELT_IRON') urgencyNorm = utilityCtx?.isLowIron ? 0.78 : 0.48;
+      else if (task.type === 'plant_tree') urgencyNorm = 0.62;
+      else if (task.type === 'build_flower_pot' || task.type === 'build_fence') urgencyNorm = 0.18;
 
+      // 2. Distance consideration via inverse polynomial curve [0.05..1]
+      const distFactor = Math.max(0.05, curvePolynomial(Math.min(1, dist / 90), 1.4, true));
+
+      // 3. Skill affinity via logistic curve [0.25..1]
       const skillLvl = utilityCtx?.skills[task.category] ?? 0;
-      const score = urgency + skillLvl * 4 - dist * 0.8;
+      const skillFactor = Math.max(0.25, curveLogistic(Math.min(1, skillLvl / 12), 5, 0.35));
+
+      let score = combineConsiderations([urgencyNorm, distFactor, skillFactor]);
+      if (utilityCtx?.lastTaskCategory && utilityCtx.lastTaskCategory === task.category) {
+        score *= 1.25; // Hysteresis momentum bonus
+      }
 
       if (outpostFocus) {
         const oDist = Math.hypot(task.targetX + 0.5 - outpostFocus.x, task.targetY + 0.5 - outpostFocus.y);

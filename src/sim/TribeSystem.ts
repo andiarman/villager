@@ -738,17 +738,52 @@ export class TribeSystem {
             dest.stockpile.coins = Math.max(0, dest.stockpile.coins - c.cargo.amount);
           }
 
-          const route: Record<TribeId, TribeId> = {
+          let bestNext: TribeState | null = null;
+          let bestItem: 'iron' | 'bread' | 'wood' = 'wood';
+          let bestProfit = -Infinity;
+
+          for (const candidate of this.tribes) {
+            if (candidate.id === dest.id) continue;
+            const dCost =
+              Math.hypot(candidate.homeTile.x - dest.homeTile.x, candidate.homeTile.y - dest.homeTile.y) *
+              0.08;
+            if (dest.stockpile.ironIngot >= 3) {
+              const profit = Math.max(2, 16 - candidate.stockpile.ironIngot) * 2.5 - dCost;
+              if (profit > bestProfit) {
+                bestProfit = profit;
+                bestNext = candidate;
+                bestItem = 'iron';
+              }
+            }
+            if (dest.stockpile.bread >= 6) {
+              const profit = Math.max(2, 26 - candidate.stockpile.bread) * 1.6 - dCost;
+              if (profit > bestProfit) {
+                bestProfit = profit;
+                bestNext = candidate;
+                bestItem = 'bread';
+              }
+            }
+            if (dest.stockpile.wood >= 8) {
+              const profit = Math.max(2, 32 - candidate.stockpile.wood) * 1.1 - dCost;
+              if (profit > bestProfit) {
+                bestProfit = profit;
+                bestNext = candidate;
+                bestItem = 'wood';
+              }
+            }
+          }
+
+          const fallbackRoute: Record<TribeId, TribeId> = {
             penempa: 'rimba',
             rimba: 'hilir',
             hilir: 'penempa',
           };
           c.fromTribeId = dest.id;
-          c.toTribeId = route[dest.id];
-          if (dest.id === 'penempa' && dest.stockpile.ironIngot >= 3) {
+          c.toTribeId = bestNext ? bestNext.id : fallbackRoute[dest.id];
+          if (bestItem === 'iron' && dest.stockpile.ironIngot >= 3) {
             dest.stockpile.ironIngot -= 3;
             c.cargo = { item: 'iron', amount: 3 };
-          } else if (dest.id === 'hilir' && dest.stockpile.bread >= 6) {
+          } else if (bestItem === 'bread' && dest.stockpile.bread >= 6) {
             dest.stockpile.bread -= 6;
             c.cargo = { item: 'bread', amount: 6 };
           } else if (dest.stockpile.wood >= 8) {

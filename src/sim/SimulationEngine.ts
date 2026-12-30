@@ -1,5 +1,6 @@
 import { World } from 'miniplex';
 import { AutonomousMayorSystem } from './AutonomousMayorSystem';
+import { InfluenceMapSystem } from './ai/InfluenceMapSystem';
 import { getWorldZone } from './ChunkSystem';
 import { EconomySystem } from './EconomySystem';
 import { EventSystem } from './EventSystem';
@@ -112,6 +113,7 @@ export class SimulationEngine {
   public readonly guildSystem = new GuildSystem();
   public readonly economySystem = new EconomySystem();
   public readonly mayorSystem = new AutonomousMayorSystem();
+  public readonly influenceSystem = new InfluenceMapSystem();
   public readonly pathfindingClient = new PathfindingClient();
 
   private readonly stockpile: Stockpile = {
@@ -866,6 +868,7 @@ export class SimulationEngine {
           else this.marketSaturation[k] = next;
         }
         this.runDailyForestRegeneration();
+        this.influenceSystem.decayDaily();
         const evtOutcome = this.eventSystem.onNewDay(
           this.seasonSystem.totalDays,
           this.seasonSystem.season,
@@ -979,6 +982,7 @@ export class SimulationEngine {
       this.mayorSystem.tick({
         grid: this.grid,
         fogSystem: this.fogSystem,
+        influenceSystem: this.influenceSystem,
         taskManager: this.taskManager,
         stockpile: this.stockpile,
         villagers: this.world.entities,
@@ -1075,18 +1079,31 @@ export class SimulationEngine {
       if (!t || t.tribeOwnerId) continue;
       if (t.resource === 'tree_large') {
         if ((idx + this.dayCount) % 25 === 0) {
-          const [dx, dy] = dirs[(idx + i) % 4];
-          const adj = this.grid.getTile(t.x + dx, t.y + dy);
-          if (
-            adj &&
-            !adj.tribeOwnerId &&
-            adj.terrain === 'grass' &&
-            adj.structure === 'none' &&
-            adj.prop === 'none' &&
-            adj.resource === 'none'
-          ) {
-            this.grid.setResource(adj.x, adj.y, 'tree_small');
-            changed = true;
+          let localTrees = 0;
+          for (let ry = -2; ry <= 2; ry++) {
+            for (let rx = -2; rx <= 2; rx++) {
+              const nt = this.grid.getTile(t.x + rx, t.y + ry);
+              if (nt && (nt.resource === 'tree_large' || nt.resource === 'tree_small')) {
+                localTrees++;
+              }
+            }
+          }
+          // Ecological carrying capacity: only disperse sapling if local density < 5
+          if (localTrees < 5) {
+            const [dx, dy] = dirs[(idx + i) % 4];
+            const mul = 1 + ((idx + this.dayCount) % 3);
+            const adj = this.grid.getTile(t.x + dx * mul, t.y + dy * mul);
+            if (
+              adj &&
+              !adj.tribeOwnerId &&
+              adj.terrain === 'grass' &&
+              adj.structure === 'none' &&
+              adj.prop === 'none' &&
+              adj.resource === 'none'
+            ) {
+              this.grid.setResource(adj.x, adj.y, 'tree_small');
+              changed = true;
+            }
           }
         }
       } else if (t.resource === 'tree_small' && (idx + this.dayCount) % 30 === 0) {
@@ -1714,9 +1731,13 @@ export class SimulationEngine {
             this.seasonSystem.season === 'AUTUMN' && this.seasonSystem.dayOfSeason >= 9,
           isLowIron: this.stockpile.ironIngot < 2,
           isSevereStorm: severeStorm,
+          lastTaskCategory: v.lastTaskCategory ?? null,
         }
       );
-      if (!task) {
+      if (task) {
+        v.lastTaskCategory = task.category;
+        v.commitmentUntilTick = this.tickCount + 20;
+      } else {
         if ((v.idleCooldownTicks ?? 0) > 0) return;
         const spot = this.pickIdleActivityTarget(v);
         if (!spot) {
@@ -1897,6 +1918,10 @@ export class SimulationEngine {
       if (dist <= stepDist) {
         v.position.x = next.x;
         v.position.y = next.y;
+        const stepTile = this.grid.getTile(Math.floor(next.x), Math.floor(next.y));
+        if (stepTile && stepTile.structure === 'none' && stepTile.terrain !== 'water') {
+          this.influenceSystem.recordFootstep(stepTile.x, stepTile.y);
+        }
         v.path.shift();
         if (v.path.length === 0 && !v.hasIntermediatePath) {
           if (v.sleepTarget) {

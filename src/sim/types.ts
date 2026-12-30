@@ -328,6 +328,8 @@ export interface VillagerEntity {
   isWaitingPath?: boolean;
   hasIntermediatePath?: boolean;
   consecutivePathFails?: number;
+  lastTaskCategory?: JobCategory | null;
+  commitmentUntilTick?: number;
   taskState: VillagerTaskState;
   currentTaskId: string | null;
   sleepTarget: GridPoint | null;
