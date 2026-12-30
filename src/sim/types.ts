@@ -443,6 +443,25 @@ export interface SoundPayload {
   tileY?: number;
 }
 
+export interface RenderSimState {
+  readonly tick: number;
+  readonly gridRevision: number;
+  readonly fogRevision: number;
+  readonly timeOfDay: number;
+  readonly isNight: boolean;
+  readonly season: SeasonType;
+  readonly nextSeason: SeasonType;
+  readonly seasonTransition: number;
+  readonly weather: WeatherType;
+  readonly furnacesLit: boolean;
+  readonly observerMode: boolean;
+  readonly speed: SimSpeed;
+  readonly activeMerchant: MerchantInfo;
+  readonly merchantPhase: MerchantPhase;
+  readonly merchantPos: { readonly x: number; readonly y: number };
+  readonly merchantFacing: MerchantFacing;
+}
+
 export interface SimSnapshot {
   tick: number;
   gameSeconds: number;

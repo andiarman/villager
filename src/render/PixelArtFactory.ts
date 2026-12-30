@@ -1,5 +1,5 @@
 import type { Texture } from 'pixi.js';
-import type { CarryItemType, MerchantId, TribeId, VillagerVariant } from '../sim/types';
+import type { CarryItemType, LifeStage, MerchantId, TribeId, VillagerVariant } from '../sim/types';
 import {
   applyColoredOutline,
   bufferToTexture,
@@ -56,14 +56,14 @@ export interface ColonyTextures {
   covenantHall: Texture;
   roads: Texture[];
   fences: Texture[];
-  villagerFrames: Record<VillagerVariant, Texture[]>;
+  villagerFrames: Record<VillagerVariant, Record<LifeStage, Texture[]>>;
   villagerPortraits: Record<VillagerVariant, string>;
-  merchants: Record<MerchantId, [Texture, Texture]>;
+  merchants: Record<MerchantId, Texture[]>;
   merchantPortraits: Record<MerchantId, string>;
   merchantCarts: Record<MerchantId, [Texture, Texture, Texture, Texture]>;
   merchantStalls: Record<MerchantId, [Texture, Texture]>;
   tribeBanners: Record<TribeId, Texture>;
-  tribeVillagerFrames: Record<TribeId, Texture[]>;
+  tribeVillagerFrames: Record<TribeId, Record<LifeStage, Texture[]>>;
   gravestone: Texture;
   carryItems: Record<CarryItemType, Texture>;
   emoteBubbles: Record<'chat' | 'heart' | 'work' | 'bread' | 'warm' | 'music', Texture>;
@@ -510,102 +510,387 @@ function bufferToCroppedPortraitDataUrl(
   return canvas.toDataURL('image/png');
 }
 
-function createChibiVillagerBuffer(variant: VillagerVariant, frame: number): PixelBuffer {
+export type CharacterHairStyle =
+  | 'bob_bangs'
+  | 'short_crop'
+  | 'long_side'
+  | 'scholar_trim'
+  | 'smith_crop'
+  | 'headscarf'
+  | 'wanderer_hat'
+  | 'leaf_band'
+  | 'straw_hat';
+
+export type CharacterAccessory =
+  | 'none'
+  | 'belt_pouch'
+  | 'leather_apron'
+  | 'scholar_beard_book'
+  | 'smith_beard_hammer'
+  | 'market_apron_basket'
+  | 'traveler_pack'
+  | 'forest_cloak'
+  | 'river_sash';
+
+export interface CharacterVisualConfig {
+  hairMain: string;
+  hairHighlight: string;
+  hairStyle: CharacterHairStyle;
+  tunicMain: string;
+  tunicHighlight: string;
+  tunicShadow: string;
+  pantsColor: string;
+  pantsShadow: string;
+  accessory: CharacterAccessory;
+  age: LifeStage;
+}
+
+/**
+ * Single unified 16×24 chibi pixel-art generator for ALL human characters:
+ * village citizens, 3 neighbor tribes, 4 visiting merchants, and dedicated
+ * pixel-aligned CHILD / ADULT / ELDER variants (zero mixels, zero fractional scaling).
+ */
+function buildCharacterBuffer(config: CharacterVisualConfig, frame: number): PixelBuffer {
   const buf = createBuffer(16, 24);
-  const bobY = frame === 1 || frame === 3 ? -1 : 0;
-  const leftStep = frame === 1 ? -1 : frame === 3 ? 1 : 0;
-  const rightStep = frame === 1 ? 1 : frame === 3 ? -1 : 0;
+  const f = ((frame % 4) + 4) % 4;
+  const isChild = config.age === 'CHILD';
+  const isElder = config.age === 'ELDER';
 
-  const tunicColor =
-    variant === 'budi'
-      ? PALETTE.foliage.midtone
-      : variant === 'eight'
-        ? PALETTE.wood.midtone
-        : PALETTE.fabric.midtone;
-  const pantsColor =
-    variant === 'budi'
-      ? PALETTE.wood.shadow
-      : variant === 'eight'
-        ? PALETTE.fabric.slateShadow
-        : PALETTE.fabric.slateMid;
-  const hairColor =
-    variant === 'eight'
-      ? PALETTE.shadow.midtone
-      : variant === 'budi'
-        ? PALETTE.foliage.shadow
-        : PALETTE.character.hairMid;
-  const hairHi =
-    variant === 'eight'
-      ? PALETTE.shadow.highlight
-      : variant === 'budi'
-        ? PALETTE.foliage.highlight
-        : PALETTE.character.hairHighlight;
+  const bobY = f === 1 || f === 3 ? -1 : 0;
+  const leftStep = f === 1 ? -1 : f === 3 ? 1 : 0;
+  const rightStep = f === 1 ? 1 : f === 3 ? -1 : 0;
 
-  drawContactShadow(buf, 8, 22, 5, 2, 85);
+  const hairMain = isElder ? PALETTE.fabric.midtone : config.hairMain;
+  const hairHi = isElder ? PALETTE.fabric.highlight : config.hairHighlight;
+  const hairShadow = isElder ? PALETTE.fabric.shadow : PALETTE.wood.outline;
 
-  fillRect(buf, 5, 20 + Math.min(0, leftStep), 2, 2, PALETTE.character.boot);
-  fillRect(buf, 9, 20 + Math.min(0, rightStep), 2, 2, PALETTE.character.boot);
+  // 1. Identical contact shadow on ground baseline (y = 22)
+  drawContactShadow(buf, 8, 22, isChild ? 4 : 5, 2, isChild ? 80 : 85);
 
-  fillRect(buf, 5, 17 + bobY, 6, 3, pantsColor);
-  fillRect(buf, 5, 19 + bobY, 6, 1, PALETTE.fabric.slateShadow);
+  // 2. Back accessory (backpack sits behind shoulders & arms)
+  if (!isChild && config.accessory === 'traveler_pack') {
+    fillRect(buf, 2, 12 + bobY, 3, 6, PALETTE.wood.barkMid);
+    fillRect(buf, 2, 12 + bobY, 3, 2, PALETTE.wood.highlight);
+    fillRect(buf, 2, 16 + bobY, 3, 2, PALETTE.wood.barkShadow);
+  }
 
-  fillRect(buf, 4, 13 + bobY, 8, 4, tunicColor);
-  fillRect(buf, 5, 16 + bobY, 6, 1, PALETTE.wood.shadow);
+  // 3. Boots, pants, torso, arms — pixel-aligned proportions per age
+  const headY = (isChild ? 9 : 5) + bobY;
+  const headH = isChild ? 6 : 7;
 
-  fillRect(buf, 3, 13 + bobY + Math.max(0, rightStep), 1, 3, tunicColor);
-  fillRect(buf, 3, 16 + bobY + Math.max(0, rightStep), 1, 1, PALETTE.character.skinMid);
-  fillRect(buf, 12, 13 + bobY + Math.max(0, leftStep), 1, 3, tunicColor);
-  fillRect(buf, 12, 16 + bobY + Math.max(0, leftStep), 1, 1, PALETTE.character.skinMid);
+  if (isChild) {
+    // Dedicated pixel-aligned compact chibi body (1:1 crisp pixels, no mixels)
+    fillRect(buf, 5, 21 + Math.min(0, leftStep), 2, 1, PALETTE.character.boot);
+    fillRect(buf, 9, 21 + Math.min(0, rightStep), 2, 1, PALETTE.character.boot);
 
-  fillRect(buf, 4, 5 + bobY, 8, 7, PALETTE.character.skinMid);
-  fillRect(buf, 5, 11 + bobY, 6, 1, PALETTE.character.skinShadow);
+    fillRect(buf, 5, 19 + bobY, 6, 2, config.pantsColor);
+    fillRect(buf, 5, 20 + bobY, 6, 1, config.pantsShadow);
 
-  fillRect(buf, 5, 9 + bobY, 1, 2, PALETTE.character.eye);
-  fillRect(buf, 10, 9 + bobY, 1, 2, PALETTE.character.eye);
+    fillRect(buf, 5, 16 + bobY, 6, 3, config.tunicMain);
+    fillRect(buf, 5, 16 + bobY, 3, 1, config.tunicHighlight);
+    fillRect(buf, 9, 16 + bobY, 2, 3, config.tunicShadow);
+    fillRect(buf, 5, 18 + bobY, 6, 1, config.tunicShadow);
 
-  fillRect(buf, 4, 3 + bobY, 8, 3, hairColor);
-  fillRect(buf, 5, 4 + bobY, 6, 1, hairHi);
-  fillRect(buf, 4, 6 + bobY, 2, 1, hairColor);
-  fillRect(buf, 7, 6 + bobY, 2, 1, hairColor);
-  fillRect(buf, 10, 6 + bobY, 2, 1, hairColor);
-  fillRect(buf, 3, 5 + bobY, 1, 6, hairColor);
-  fillRect(buf, 12, 5 + bobY, 1, 6, hairColor);
+    // Compact swinging arms
+    fillRect(buf, 4, 16 + bobY + Math.max(0, rightStep), 1, 2, config.tunicMain);
+    fillRect(buf, 4, 18 + bobY + Math.max(0, rightStep), 1, 1, PALETTE.character.skinMid);
+    fillRect(buf, 11, 16 + bobY + Math.max(0, leftStep), 1, 2, config.tunicShadow);
+    fillRect(buf, 11, 18 + bobY + Math.max(0, leftStep), 1, 1, PALETTE.character.skinShadow);
+  } else {
+    // Standard 16×24 Adult / Elder chibi body
+    fillRect(buf, 5, 20 + Math.min(0, leftStep), 2, 2, PALETTE.character.boot);
+    fillRect(buf, 9, 20 + Math.min(0, rightStep), 2, 2, PALETTE.character.boot);
 
+    fillRect(buf, 5, 17 + bobY, 6, 3, config.pantsColor);
+    fillRect(buf, 5, 19 + bobY, 6, 1, config.pantsShadow);
+
+    // Tunic / robe with top-left highlight & right-bottom shadow
+    fillRect(buf, 4, 13 + bobY, 8, 4, config.tunicMain);
+    fillRect(buf, 4, 13 + bobY, 4, 1, config.tunicHighlight);
+    fillRect(buf, 10, 13 + bobY, 2, 4, config.tunicShadow);
+    fillRect(buf, 4, 16 + bobY, 8, 1, config.tunicShadow);
+
+    // Body accessories
+    if (config.accessory === 'belt_pouch') {
+      fillRect(buf, 5, 16 + bobY, 6, 1, PALETTE.wood.shadow);
+      fillRect(buf, 9, 16 + bobY, 2, 2, PALETTE.wood.midtone);
+    } else if (config.accessory === 'leather_apron' || config.accessory === 'smith_beard_hammer') {
+      fillRect(buf, 5, 13 + bobY, 6, 5, PALETTE.wood.barkMid);
+      fillRect(buf, 5, 13 + bobY, 6, 1, PALETTE.wood.seam);
+      fillRect(buf, 9, 14 + bobY, 2, 4, PALETTE.wood.barkShadow);
+    } else if (config.accessory === 'forest_cloak') {
+      fillRect(buf, 4, 13 + bobY, 8, 2, PALETTE.foliage.highlight);
+      fillRect(buf, 5, 16 + bobY, 6, 1, PALETTE.wood.barkShadow);
+    } else if (config.accessory === 'river_sash') {
+      fillRect(buf, 4, 15 + bobY, 8, 2, PALETTE.fabric.terracottaMid);
+      fillRect(buf, 4, 15 + bobY, 4, 1, PALETTE.fabric.terracottaLight);
+    } else if (config.accessory === 'market_apron_basket') {
+      fillRect(buf, 6, 14 + bobY, 4, 5, PALETTE.fabric.midtone);
+      fillRect(buf, 6, 14 + bobY, 2, 2, PALETTE.fabric.highlight);
+    } else if (config.accessory === 'traveler_pack') {
+      fillRect(buf, 5, 13 + bobY, 6, 2, PALETTE.wood.midtone);
+      fillRect(buf, 5, 13 + bobY, 3, 1, PALETTE.wood.highlight);
+    } else if (config.accessory === 'scholar_beard_book') {
+      fillRect(buf, 5, 16 + bobY, 6, 1, PALETTE.wood.shadow);
+    }
+
+    // Swinging arms & hands
+    fillRect(buf, 3, 13 + bobY + Math.max(0, rightStep), 1, 3, config.tunicMain);
+    fillRect(buf, 3, 16 + bobY + Math.max(0, rightStep), 1, 1, PALETTE.character.skinMid);
+    fillRect(buf, 12, 13 + bobY + Math.max(0, leftStep), 1, 3, config.tunicShadow);
+    fillRect(buf, 12, 16 + bobY + Math.max(0, leftStep), 1, 1, PALETTE.character.skinShadow);
+
+    // Held merchant props (subtle swing on walk frame 1, gentle idle shift on neutral frame 2)
+    if (config.accessory === 'scholar_beard_book') {
+      const bookY = 14 + bobY + (f === 1 ? -1 : 0);
+      fillRect(buf, 2, bookY, 4, 4, PALETTE.wood.midtone);
+      fillRect(buf, 3, bookY + 1, 2, 2, f === 1 || f === 2 ? PALETTE.fabric.highlight : PALETTE.fabric.midtone);
+    } else if (config.accessory === 'smith_beard_hammer') {
+      const hamY = 12 + bobY + (f === 1 || f === 2 ? -1 : 0);
+      fillRect(buf, 12, hamY + 1, 1, 5, PALETTE.wood.midtone);
+      fillRect(buf, 11, hamY, 3, 2, PALETTE.iron.highlight);
+      fillRect(buf, 13, hamY + 1, 1, 1, PALETTE.iron.shadow);
+    } else if (config.accessory === 'market_apron_basket') {
+      const basY = 14 + bobY + (f === 1 || f === 2 ? -1 : 0);
+      fillRect(buf, 11, basY, 3, 4, PALETTE.wood.midtone);
+      fillRect(buf, 11, basY + 2, 3, 2, PALETTE.wood.shadow);
+      fillRect(buf, 11, basY - 1, 3, 1, PALETTE.wheat.ripeLight);
+    }
+  }
+
+  // 4. Unified Chibi Head (8×7 adult/elder, 8×6 child) + Consistent 1×2 Eyes
+  fillRect(buf, 4, headY, 8, headH, PALETTE.character.skinMid);
+  fillRect(buf, 5, headY + headH - 1, 6, 1, PALETTE.character.skinShadow);
+  fillRect(buf, 11, headY + 2, 1, headH - 3, PALETTE.character.skinShadow);
+
+  const eyeY = isChild ? headY + 2 : headY + 3;
+  fillRect(buf, 5, eyeY, 1, 2, PALETTE.character.eye);
+  fillRect(buf, 10, eyeY, 1, 2, PALETTE.character.eye);
+
+  // 5. Hair / Headgear (drawn relative to headY so CHILD/ADULT/ELDER share identical design)
+  switch (config.hairStyle) {
+    case 'bob_bangs':
+      fillRect(buf, 4, headY - 2, 8, 3, hairMain);
+      fillRect(buf, 5, headY - 1, 5, 1, hairHi);
+      fillRect(buf, 4, headY + 1, 2, 1, hairMain);
+      fillRect(buf, 7, headY + 1, 2, 1, hairMain);
+      fillRect(buf, 10, headY + 1, 2, 1, hairMain);
+      fillRect(buf, 3, headY, 1, headH - 1, hairMain);
+      fillRect(buf, 12, headY, 1, headH - 1, hairMain);
+      break;
+    case 'short_crop':
+      fillRect(buf, 4, headY - 2, 8, 3, hairMain);
+      fillRect(buf, 5, headY - 1, 5, 1, hairHi);
+      fillRect(buf, 4, headY + 1, 2, 1, hairMain);
+      fillRect(buf, 10, headY + 1, 2, 1, hairMain);
+      fillRect(buf, 3, headY, 1, 3, hairMain);
+      fillRect(buf, 12, headY, 1, 3, hairMain);
+      break;
+    case 'long_side':
+      fillRect(buf, 4, headY - 2, 8, 3, hairMain);
+      fillRect(buf, 5, headY - 1, 6, 1, hairHi);
+      fillRect(buf, 4, headY + 1, 3, 1, hairMain);
+      fillRect(buf, 10, headY + 1, 2, 1, hairMain);
+      fillRect(buf, 3, headY, 1, headH + 1, hairMain);
+      fillRect(buf, 12, headY, 1, headH + 1, hairMain);
+      break;
+    case 'scholar_trim':
+      fillRect(buf, 4, headY - 2, 8, 3, hairMain);
+      fillRect(buf, 5, headY - 1, 5, 1, hairHi);
+      fillRect(buf, 3, headY, 1, 4, hairMain);
+      fillRect(buf, 12, headY, 1, 4, hairMain);
+      break;
+    case 'smith_crop':
+      fillRect(buf, 4, headY - 2, 8, 3, hairMain);
+      fillRect(buf, 5, headY - 1, 5, 1, hairHi);
+      fillRect(buf, 3, headY, 1, 3, hairMain);
+      fillRect(buf, 12, headY, 1, 3, hairMain);
+      break;
+    case 'headscarf':
+      fillRect(buf, 3, headY - 2, 10, 3, config.hairHighlight);
+      fillRect(buf, 4, headY - 1, 6, 1, PALETTE.fabric.highlight);
+      fillRect(buf, 3, headY, 2, headH - 1, config.hairMain);
+      fillRect(buf, 11, headY, 2, headH - 1, config.hairMain);
+      break;
+    case 'wanderer_hat':
+      fillRect(buf, 4, headY - 3, 8, 2, config.hairHighlight);
+      fillRect(buf, 5, headY - 3, 4, 1, PALETTE.wood.highlight);
+      fillRect(buf, 2, headY - 1, 12, 2, config.hairMain);
+      fillRect(buf, 3, headY + 1, 1, 2, isElder ? PALETTE.fabric.midtone : PALETTE.wood.barkShadow);
+      fillRect(buf, 12, headY + 1, 1, 2, isElder ? PALETTE.fabric.midtone : PALETTE.wood.barkShadow);
+      break;
+    case 'leaf_band':
+      fillRect(buf, 4, headY - 2, 8, 3, hairMain);
+      fillRect(buf, 5, headY - 1, 4, 1, hairHi);
+      fillRect(buf, 3, headY, 1, 4, hairMain);
+      fillRect(buf, 12, headY, 1, 4, hairMain);
+      // Signature Rimba forest leaf headband
+      fillRect(buf, 4, headY, 8, 1, PALETTE.foliage.highlight);
+      fillRect(buf, 10, headY - 1, 2, 1, PALETTE.foliage.bright);
+      break;
+    case 'straw_hat':
+      fillRect(buf, 4, headY - 3, 8, 2, PALETTE.fabric.midtone);
+      fillRect(buf, 5, headY - 3, 4, 1, PALETTE.fabric.highlight);
+      fillRect(buf, 2, headY - 1, 12, 2, PALETTE.wheat.ripeMid);
+      fillRect(buf, 3, headY - 1, 5, 1, PALETTE.wheat.ripeLight);
+      fillRect(buf, 3, headY + 1, 1, 2, isElder ? PALETTE.fabric.midtone : PALETTE.character.hairMid);
+      fillRect(buf, 12, headY + 1, 1, 2, isElder ? PALETTE.fabric.midtone : PALETTE.character.hairMid);
+      break;
+  }
+
+  // 6. Beards for scholar / smith / elder adults (same clean 1px pixel alignment)
+  if (!isChild) {
+    if (config.accessory === 'scholar_beard_book') {
+      fillRect(buf, 5, headY + 6, 6, 3, PALETTE.fabric.highlight);
+      fillRect(buf, 6, headY + 8, 4, 1, PALETTE.fabric.shadow);
+    } else if (config.accessory === 'smith_beard_hammer') {
+      fillRect(buf, 5, headY + 6, 6, 2, PALETTE.warmStone.highlight);
+      fillRect(buf, 6, headY + 7, 4, 1, PALETTE.warmStone.midtone);
+    } else if (isElder && (config.hairStyle === 'short_crop' || config.hairStyle === 'leaf_band')) {
+      fillRect(buf, 6, headY + 6, 4, 2, PALETTE.fabric.highlight);
+      fillRect(buf, 6, headY + 7, 4, 1, hairShadow);
+    }
+  }
+
+  // 7. Consistent warm colored outline for EVERY human character
   applyColoredOutline(buf, PALETTE.character.outline);
   return buf;
 }
 
-function createChibiPakBudiBuffer(frame = 0): PixelBuffer {
-  const buf = createBuffer(16, 24);
-  drawContactShadow(buf, 8, 22, 5, 2, 85);
-
-  const bob = frame === 1 ? 1 : 0;
-  // Boots
-  fillRect(buf, 5, 20, 2, 2, PALETTE.character.boot);
-  fillRect(buf, 9, 20, 2, 2, PALETTE.character.boot);
-
-  // Green merchant robe
-  fillRect(buf, 4, 13 + bob, 8, 7 - bob, PALETTE.foliage.midtone);
-  fillRect(buf, 4, 18, 8, 2, PALETTE.foliage.shadow);
-  fillRect(buf, 5, 16 + bob, 6, 1, PALETTE.wood.shadow);
-
-  // Book held in front (page flip on frame 1)
-  fillRect(buf, 3, 14 + bob, 4, 4, PALETTE.wood.midtone);
-  fillRect(buf, 4, 15 + bob, 2, 2, frame === 1 ? PALETTE.fabric.highlight : PALETTE.fabric.midtone);
-
-  // Head + white hair & white beard
-  fillRect(buf, 4, 5 + bob, 8, 7, PALETTE.character.skinMid);
-  fillRect(buf, 5, 9 + bob, 1, 1, PALETTE.character.eye);
-  fillRect(buf, 10, 9 + bob, 1, 1, PALETTE.character.eye);
-  fillRect(buf, 4, 3 + bob, 8, 3, PALETTE.fabric.highlight);
-  fillRect(buf, 3, 5 + bob, 1, 4, PALETTE.fabric.midtone);
-  fillRect(buf, 12, 5 + bob, 1, 4, PALETTE.fabric.midtone);
-  fillRect(buf, 5, 11 + bob, 6, 3, PALETTE.fabric.highlight);
-  fillRect(buf, 6, 13 + bob, 4, 1, PALETTE.fabric.shadow);
-
-  applyColoredOutline(buf, PALETTE.character.outline);
-  return buf;
+export function buildCharacterFrames(config: CharacterVisualConfig): Texture[] {
+  return [0, 1, 2, 3].map((f) => bufferToTexture(buildCharacterBuffer(config, f)));
 }
+
+function buildAgeSet(base: Omit<CharacterVisualConfig, 'age'>): Record<LifeStage, Texture[]> {
+  return {
+    CHILD: buildCharacterFrames({ ...base, age: 'CHILD' }),
+    ADULT: buildCharacterFrames({ ...base, age: 'ADULT' }),
+    ELDER: buildCharacterFrames({ ...base, age: 'ELDER' }),
+  };
+}
+
+const VILLAGER_BASE_CONFIGS: Record<VillagerVariant, Omit<CharacterVisualConfig, 'age'>> = {
+  hana: {
+    hairMain: PALETTE.character.hairMid,
+    hairHighlight: PALETTE.character.hairHighlight,
+    hairStyle: 'bob_bangs',
+    tunicMain: PALETTE.fabric.midtone,
+    tunicHighlight: PALETTE.fabric.highlight,
+    tunicShadow: PALETTE.fabric.shadow,
+    pantsColor: PALETTE.fabric.slateMid,
+    pantsShadow: PALETTE.fabric.slateShadow,
+    accessory: 'belt_pouch',
+  },
+  budi: {
+    hairMain: PALETTE.wood.barkShadow,
+    hairHighlight: PALETTE.wood.barkMid,
+    hairStyle: 'short_crop',
+    tunicMain: PALETTE.foliage.midtone,
+    tunicHighlight: PALETTE.foliage.highlight,
+    tunicShadow: PALETTE.foliage.shadow,
+    pantsColor: PALETTE.wood.shadow,
+    pantsShadow: PALETTE.wood.dark,
+    accessory: 'belt_pouch',
+  },
+  eight: {
+    hairMain: PALETTE.shadow.midtone,
+    hairHighlight: PALETTE.shadow.highlight,
+    hairStyle: 'long_side',
+    tunicMain: PALETTE.wood.midtone,
+    tunicHighlight: PALETTE.wood.highlight,
+    tunicShadow: PALETTE.wood.shadow,
+    pantsColor: PALETTE.fabric.slateShadow,
+    pantsShadow: PALETTE.iron.shadow,
+    accessory: 'belt_pouch',
+  },
+};
+
+const TRIBE_BASE_CONFIGS: Record<TribeId, Omit<CharacterVisualConfig, 'age'>> = {
+  rimba: {
+    hairMain: PALETTE.wood.barkShadow,
+    hairHighlight: PALETTE.wood.barkMid,
+    hairStyle: 'leaf_band',
+    tunicMain: PALETTE.foliage.midtone,
+    tunicHighlight: PALETTE.foliage.highlight,
+    tunicShadow: PALETTE.foliage.shadow,
+    pantsColor: PALETTE.wood.barkShadow,
+    pantsShadow: PALETTE.wood.dark,
+    accessory: 'forest_cloak',
+  },
+  penempa: {
+    hairMain: PALETTE.iron.midtone,
+    hairHighlight: PALETTE.iron.highlight,
+    hairStyle: 'short_crop',
+    tunicMain: PALETTE.fabric.terracottaMid,
+    tunicHighlight: PALETTE.fabric.terracottaLight,
+    tunicShadow: PALETTE.fabric.terracottaShadow,
+    pantsColor: PALETTE.iron.shadow,
+    pantsShadow: PALETTE.iron.outline,
+    accessory: 'leather_apron',
+  },
+  hilir: {
+    hairMain: PALETTE.character.hairMid,
+    hairHighlight: PALETTE.character.hairHighlight,
+    hairStyle: 'straw_hat',
+    tunicMain: PALETTE.fabric.slateMid,
+    tunicHighlight: PALETTE.water.highlight,
+    tunicShadow: PALETTE.fabric.slateShadow,
+    pantsColor: PALETTE.fabric.slateShadow,
+    pantsShadow: PALETTE.water.outline,
+    accessory: 'river_sash',
+  },
+};
+
+const MERCHANT_CONFIGS: Record<MerchantId, CharacterVisualConfig> = {
+  pak_budi: {
+    hairMain: PALETTE.fabric.midtone,
+    hairHighlight: PALETTE.fabric.highlight,
+    hairStyle: 'scholar_trim',
+    tunicMain: PALETTE.foliage.midtone,
+    tunicHighlight: PALETTE.foliage.highlight,
+    tunicShadow: PALETTE.foliage.shadow,
+    pantsColor: PALETTE.foliage.shadow,
+    pantsShadow: PALETTE.foliage.outline,
+    accessory: 'scholar_beard_book',
+    age: 'ELDER',
+  },
+  mbah_darto: {
+    hairMain: PALETTE.warmStone.midtone,
+    hairHighlight: PALETTE.warmStone.highlight,
+    hairStyle: 'smith_crop',
+    tunicMain: PALETTE.iron.midtone,
+    tunicHighlight: PALETTE.iron.highlight,
+    tunicShadow: PALETTE.iron.shadow,
+    pantsColor: PALETTE.iron.shadow,
+    pantsShadow: PALETTE.iron.outline,
+    accessory: 'smith_beard_hammer',
+    age: 'ADULT',
+  },
+  bu_rini: {
+    hairMain: PALETTE.fabric.terracottaMid,
+    hairHighlight: PALETTE.fabric.terracottaLight,
+    hairStyle: 'headscarf',
+    tunicMain: PALETTE.fabric.terracottaMid,
+    tunicHighlight: PALETTE.fabric.terracottaLight,
+    tunicShadow: PALETTE.fabric.terracottaShadow,
+    pantsColor: PALETTE.fabric.terracottaShadow,
+    pantsShadow: PALETTE.wood.dark,
+    accessory: 'market_apron_basket',
+    age: 'ADULT',
+  },
+  ardi: {
+    hairMain: PALETTE.wood.shadow,
+    hairHighlight: PALETTE.wood.midtone,
+    hairStyle: 'wanderer_hat',
+    tunicMain: PALETTE.fabric.slateMid,
+    tunicHighlight: PALETTE.water.highlight,
+    tunicShadow: PALETTE.fabric.slateShadow,
+    pantsColor: PALETTE.fabric.slateShadow,
+    pantsShadow: PALETTE.iron.shadow,
+    accessory: 'traveler_pack',
+    age: 'ADULT',
+  },
+};
 
 function createFence(mask: number): Texture {
   const buf = createBuffer(16, 20);
@@ -758,75 +1043,6 @@ function createDoorWood(): Texture {
   // Subtle contact shadow
   fillRect(buf, 2, 22, 12, 2, PALETTE.shadow.contact, 65);
   return bufferToTexture(buf);
-}
-
-function createChibiMbahDartoBuffer(frame = 0): PixelBuffer {
-  const buf = createBuffer(16, 24);
-  drawContactShadow(buf, 8, 22, 5, 2, 85);
-  const bob = frame === 1 ? 1 : 0;
-  fillRect(buf, 5, 20, 2, 2, PALETTE.character.boot);
-  fillRect(buf, 9, 20, 2, 2, PALETTE.character.boot);
-  // Blacksmith dark leather apron & tunic
-  fillRect(buf, 4, 13 + bob, 8, 7 - bob, PALETTE.iron.shadow);
-  fillRect(buf, 5, 14 + bob, 6, 5 - bob, PALETTE.wood.barkShadow);
-  fillRect(buf, 5, 13 + bob, 6, 1, PALETTE.wood.seam);
-  // Hammer held in hand (raises 1px on frame 1)
-  fillRect(buf, 12, 13 - bob, 1, 5, PALETTE.wood.midtone);
-  fillRect(buf, 11, 12 - bob, 3, 2, PALETTE.iron.highlight);
-  // Head + grey hair & beard
-  fillRect(buf, 4, 5 + bob, 8, 7, PALETTE.character.skinMid);
-  fillRect(buf, 5, 9 + bob, 1, 1, PALETTE.character.eye);
-  fillRect(buf, 10, 9 + bob, 1, 1, PALETTE.character.eye);
-  fillRect(buf, 4, 3 + bob, 8, 3, PALETTE.warmStone.highlight);
-  fillRect(buf, 5, 11 + bob, 6, 2, PALETTE.warmStone.midtone);
-  applyColoredOutline(buf, PALETTE.character.outline);
-  return buf;
-}
-
-function createChibiBuRiniBuffer(frame = 0): PixelBuffer {
-  const buf = createBuffer(16, 24);
-  drawContactShadow(buf, 8, 22, 5, 2, 85);
-  const bob = frame === 1 ? 1 : 0;
-  fillRect(buf, 5, 20, 2, 2, PALETTE.character.boot);
-  fillRect(buf, 9, 20, 2, 2, PALETTE.character.boot);
-  // Warm terracotta dress, cream apron & woven food basket
-  fillRect(buf, 4, 13 + bob, 8, 7 - bob, PALETTE.fabric.terracottaMid);
-  fillRect(buf, 4, 18, 8, 2, PALETTE.fabric.terracottaShadow);
-  fillRect(buf, 6, 14 + bob, 4, 5 - bob, PALETTE.fabric.midtone);
-  fillRect(buf, 11, 14 - bob, 3, 4, PALETTE.wood.midtone);
-  fillRect(buf, 11, 13 - bob, 3, 1, PALETTE.wheat.ripeLight);
-  // Head + warm terracotta headscarf
-  fillRect(buf, 4, 5 + bob, 8, 7, PALETTE.character.skinMid);
-  fillRect(buf, 5, 9 + bob, 1, 1, PALETTE.character.eye);
-  fillRect(buf, 10, 9 + bob, 1, 1, PALETTE.character.eye);
-  fillRect(buf, 3, 3 + bob, 10, 3, PALETTE.fabric.terracottaLight);
-  fillRect(buf, 3, 5 + bob, 2, 6, PALETTE.fabric.terracottaMid);
-  fillRect(buf, 11, 5 + bob, 2, 6, PALETTE.fabric.terracottaMid);
-  applyColoredOutline(buf, PALETTE.character.outline);
-  return buf;
-}
-
-function createChibiArdiBuffer(frame = 0): PixelBuffer {
-  const buf = createBuffer(16, 24);
-  drawContactShadow(buf, 8, 22, 5, 2, 85);
-  const bob = frame === 1 ? 1 : 0;
-  fillRect(buf, 5, 20, 2, 2, PALETTE.character.boot);
-  fillRect(buf, 9, 20, 2, 2, PALETTE.character.boot);
-  // Backpack peeking behind shoulders
-  fillRect(buf, 2, 12 + bob, 3, 6, PALETTE.wood.barkMid);
-  fillRect(buf, 2, 12 + bob, 3, 2, PALETTE.wood.highlight);
-  // Blue-brown wanderer cloak
-  fillRect(buf, 4, 13 + bob, 8, 7 - bob, PALETTE.fabric.slateMid);
-  fillRect(buf, 4, 18, 8, 2, PALETTE.fabric.slateShadow);
-  fillRect(buf, 5, 13 + bob, 6, 2, PALETTE.wood.midtone);
-  // Head + wide-brim wanderer hat
-  fillRect(buf, 4, 6 + bob, 8, 6, PALETTE.character.skinMid);
-  fillRect(buf, 5, 9 + bob, 1, 1, PALETTE.character.eye);
-  fillRect(buf, 10, 9 + bob, 1, 1, PALETTE.character.eye);
-  fillRect(buf, 2, 4 + bob, 12, 2, PALETTE.wood.shadow);
-  fillRect(buf, 4, 2 + bob, 8, 2, PALETTE.wood.midtone);
-  applyColoredOutline(buf, PALETTE.character.outline);
-  return buf;
 }
 
 function drawCartWheel(
@@ -1654,55 +1870,6 @@ function createTribeBanner(id: TribeId): Texture {
   return bufferToTexture(buf);
 }
 
-function createTribeVillagerFrame(id: TribeId, frame: number): Texture {
-  const buf = createBuffer(16, 24);
-  const bob = frame === 1 || frame === 3 ? -1 : 0;
-  drawContactShadow(buf, 8, 22, 4, 2, 85);
-
-  const shirt =
-    id === 'rimba'
-      ? PALETTE.foliage.midtone
-      : id === 'penempa'
-        ? PALETTE.fabric.terracottaMid
-        : PALETTE.fabric.slateMid;
-  const pants =
-    id === 'rimba'
-      ? PALETTE.wood.barkShadow
-      : id === 'penempa'
-        ? PALETTE.iron.shadow
-        : PALETTE.fabric.slateShadow;
-
-  const legL = frame === 1 ? -1 : 0;
-  const legR = frame === 3 ? -1 : 0;
-  fillRect(buf, 5, 17 + legL, 2, 4, pants);
-  fillRect(buf, 9, 17 + legR, 2, 4, pants);
-
-  fillRect(buf, 4, 11 + bob, 8, 7, shirt);
-  if (id === 'penempa') {
-    fillRect(buf, 5, 12 + bob, 6, 6, PALETTE.wood.barkMid);
-  }
-  fillRect(buf, 3, 12 + bob, 1, 4, PALETTE.character.skinMid);
-  fillRect(buf, 12, 12 + bob, 1, 4, PALETTE.character.skinMid);
-
-  // Head
-  fillRect(buf, 5, 4 + bob, 6, 7, PALETTE.character.skinMid);
-  fillRect(buf, 6, 8 + bob, 1, 1, PALETTE.character.eye);
-  fillRect(buf, 9, 8 + bob, 1, 1, PALETTE.character.eye);
-
-  if (id === 'rimba') {
-    fillRect(buf, 5, 3 + bob, 6, 2, PALETTE.wood.barkShadow);
-    fillRect(buf, 4, 5 + bob, 8, 1, PALETTE.foliage.highlight);
-  } else if (id === 'penempa') {
-    fillRect(buf, 5, 3 + bob, 6, 2, PALETTE.iron.midtone);
-  } else {
-    fillRect(buf, 4, 4 + bob, 8, 2, PALETTE.fabric.midtone);
-    fillRect(buf, 5, 2 + bob, 6, 2, PALETTE.fabric.midtone);
-  }
-
-  applyColoredOutline(buf, PALETTE.wood.outline);
-  return bufferToTexture(buf);
-}
-
 export function createColonyTextures(): ColonyTextures {
   return {
     grassBase: [createGrassBase(0), createGrassBase(1), createGrassBase(2)],
@@ -1747,38 +1914,32 @@ export function createColonyTextures(): ColonyTextures {
     roads: Array.from({ length: 16 }, (_, mask) => createRoadStone(mask)),
     fences: Array.from({ length: 16 }, (_, mask) => createFence(mask)),
     villagerFrames: {
-      hana: [0, 1, 2, 3].map((f) => bufferToTexture(createChibiVillagerBuffer('hana', f))),
-      budi: [0, 1, 2, 3].map((f) => bufferToTexture(createChibiVillagerBuffer('budi', f))),
-      eight: [0, 1, 2, 3].map((f) => bufferToTexture(createChibiVillagerBuffer('eight', f))),
+      hana: buildAgeSet(VILLAGER_BASE_CONFIGS.hana),
+      budi: buildAgeSet(VILLAGER_BASE_CONFIGS.budi),
+      eight: buildAgeSet(VILLAGER_BASE_CONFIGS.eight),
     },
     villagerPortraits: {
-      hana: bufferToCroppedPortraitDataUrl(createChibiVillagerBuffer('hana', 0)),
-      budi: bufferToCroppedPortraitDataUrl(createChibiVillagerBuffer('budi', 0)),
-      eight: bufferToCroppedPortraitDataUrl(createChibiVillagerBuffer('eight', 0)),
+      hana: bufferToCroppedPortraitDataUrl(
+        buildCharacterBuffer({ ...VILLAGER_BASE_CONFIGS.hana, age: 'ADULT' }, 0)
+      ),
+      budi: bufferToCroppedPortraitDataUrl(
+        buildCharacterBuffer({ ...VILLAGER_BASE_CONFIGS.budi, age: 'ADULT' }, 0)
+      ),
+      eight: bufferToCroppedPortraitDataUrl(
+        buildCharacterBuffer({ ...VILLAGER_BASE_CONFIGS.eight, age: 'ADULT' }, 0)
+      ),
     },
     merchants: {
-      pak_budi: [
-        bufferToTexture(createChibiPakBudiBuffer(0)),
-        bufferToTexture(createChibiPakBudiBuffer(1)),
-      ],
-      mbah_darto: [
-        bufferToTexture(createChibiMbahDartoBuffer(0)),
-        bufferToTexture(createChibiMbahDartoBuffer(1)),
-      ],
-      bu_rini: [
-        bufferToTexture(createChibiBuRiniBuffer(0)),
-        bufferToTexture(createChibiBuRiniBuffer(1)),
-      ],
-      ardi: [
-        bufferToTexture(createChibiArdiBuffer(0)),
-        bufferToTexture(createChibiArdiBuffer(1)),
-      ],
+      pak_budi: buildCharacterFrames(MERCHANT_CONFIGS.pak_budi),
+      mbah_darto: buildCharacterFrames(MERCHANT_CONFIGS.mbah_darto),
+      bu_rini: buildCharacterFrames(MERCHANT_CONFIGS.bu_rini),
+      ardi: buildCharacterFrames(MERCHANT_CONFIGS.ardi),
     },
     merchantPortraits: {
-      pak_budi: bufferToCroppedPortraitDataUrl(createChibiPakBudiBuffer(0)),
-      mbah_darto: bufferToCroppedPortraitDataUrl(createChibiMbahDartoBuffer(0)),
-      bu_rini: bufferToCroppedPortraitDataUrl(createChibiBuRiniBuffer(0)),
-      ardi: bufferToCroppedPortraitDataUrl(createChibiArdiBuffer(0)),
+      pak_budi: bufferToCroppedPortraitDataUrl(buildCharacterBuffer(MERCHANT_CONFIGS.pak_budi, 0)),
+      mbah_darto: bufferToCroppedPortraitDataUrl(buildCharacterBuffer(MERCHANT_CONFIGS.mbah_darto, 0)),
+      bu_rini: bufferToCroppedPortraitDataUrl(buildCharacterBuffer(MERCHANT_CONFIGS.bu_rini, 0)),
+      ardi: bufferToCroppedPortraitDataUrl(buildCharacterBuffer(MERCHANT_CONFIGS.ardi, 0)),
     },
     merchantCarts: {
       pak_budi: [
@@ -1819,9 +1980,9 @@ export function createColonyTextures(): ColonyTextures {
     },
     gravestone: createGravestone(),
     tribeVillagerFrames: {
-      rimba: [0, 1, 2, 3].map((f) => createTribeVillagerFrame('rimba', f)),
-      penempa: [0, 1, 2, 3].map((f) => createTribeVillagerFrame('penempa', f)),
-      hilir: [0, 1, 2, 3].map((f) => createTribeVillagerFrame('hilir', f)),
+      rimba: buildAgeSet(TRIBE_BASE_CONFIGS.rimba),
+      penempa: buildAgeSet(TRIBE_BASE_CONFIGS.penempa),
+      hilir: buildAgeSet(TRIBE_BASE_CONFIGS.hilir),
     },
     carryItems: {
       wood: createCarryItem('wood'),

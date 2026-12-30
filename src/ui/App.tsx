@@ -83,7 +83,7 @@ export function App() {
 
     const autoSaveTimer = window.setInterval(() => {
       void saveManager.saveSlot('autosave', engine.exportState()).catch(() => {});
-    }, 10000);
+    }, 30000);
 
     const onBeforeUnload = () => {
       void saveManager.saveSlot('autosave', engine.exportState()).catch(() => {});

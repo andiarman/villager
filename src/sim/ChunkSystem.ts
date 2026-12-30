@@ -15,6 +15,7 @@ export interface WorldChunk {
   readonly biome: BiomeType;
   readonly cells: TileCell[];
   isDirty: boolean;
+  revision: number;
 }
 
 function hash2D(x: number, y: number, seed: number): number {
@@ -151,6 +152,7 @@ export class ChunkSystem {
         dst.tribeOwnerId = src.tribeOwnerId ?? null;
       }
       chunk.isDirty = true;
+      chunk.revision++;
     }
   }
 
@@ -205,6 +207,7 @@ export class ChunkSystem {
       biome,
       cells,
       isDirty: false,
+      revision: 0,
     };
   }
 

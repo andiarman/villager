@@ -26,6 +26,7 @@ import {
   type IdleActivity,
   JobCategory,
   type LifeStage,
+  type RenderSimState,
   SeasonType,
   SerializedSimState,
   SimSnapshot,
@@ -47,7 +48,9 @@ export type SoundListener = (payload: SoundPayload) => void;
 export type NewDayListener = (snapshot: SimSnapshot) => void;
 
 const FIXED_TICK_MS = 100;
-const UI_NOTIFY_INTERVAL_MS = 125;
+const MAX_FRAME_DELTA_MS = 50;
+const MAX_SUBSTEPS_PER_FRAME = 4;
+const UI_NOTIFY_INTERVAL_MS = 220;
 const VILLAGER_SPEED_TILES_PER_TICK = 0.28;
 const MERCHANT_ROTATION_TICKS = TICKS_PER_DAY;
 const DAY_LENGTH_TICKS = TICKS_PER_DAY; // 2400 ticks full day-night cycle
@@ -173,7 +176,6 @@ export class SimulationEngine {
   private cachedCovenantHall = false;
   private cachedTreeCount = 0;
   private readonly listeners = new Set<SimListener>();
-  private readonly renderListeners = new Set<SimListener>();
   private lastUiNotifyMs = 0;
   private readonly soundListeners = new Set<SoundListener>();
   private readonly newDayListeners = new Set<NewDayListener>();
@@ -883,30 +885,54 @@ export class SimulationEngine {
   public step(realDeltaMs: number): void {
     if (this.speed === 0) return;
 
-    const clampedDelta = Math.min(realDeltaMs, 100);
+    const clampedDelta = Math.min(realDeltaMs, MAX_FRAME_DELTA_MS);
     this.accumulatorMs += clampedDelta * this.speed;
 
     let ticked = false;
-    while (this.accumulatorMs >= FIXED_TICK_MS) {
+    let subSteps = 0;
+    while (this.accumulatorMs >= FIXED_TICK_MS && subSteps < MAX_SUBSTEPS_PER_FRAME) {
       this.accumulatorMs -= FIXED_TICK_MS;
       this.onTick(1);
+      subSteps++;
       ticked = true;
+    }
+    if (this.accumulatorMs > FIXED_TICK_MS * 2) {
+      this.accumulatorMs = FIXED_TICK_MS * 2;
     }
 
     if (ticked) {
-      // Renderer receives every tick-batch; React UI is throttled to ~8 Hz to avoid 60 FPS re-renders.
-      const snap = this.getSnapshot();
-      for (const listener of this.renderListeners) {
-        listener(snap);
-      }
+      // Throttle React/Zustand full-snapshot notifications to ~4.5 Hz; renderer pulls lightweight RenderSimState directly.
       const now = Date.now();
       if (now - this.lastUiNotifyMs >= UI_NOTIFY_INTERVAL_MS) {
         this.lastUiNotifyMs = now;
+        const snap = this.getSnapshot();
         for (const listener of this.listeners) {
           listener(snap);
         }
       }
     }
+  }
+
+  /** Zero-clone lightweight state view consumed by the 60 FPS PixiJS renderer. */
+  public getRenderState(): RenderSimState {
+    return {
+      tick: this.tickCount,
+      gridRevision: this.gridRevision,
+      fogRevision: this.fogSystem.revision,
+      timeOfDay: this.timeOfDay,
+      isNight: this.isNightTime(),
+      season: this.seasonSystem.season,
+      nextSeason: this.seasonSystem.nextSeason,
+      seasonTransition: this.seasonSystem.getTransitionBlend(this.timeOfDay),
+      weather: this.weatherSystem.currentWeather,
+      furnacesLit: this.furnacesLit,
+      observerMode: this.observerMode,
+      speed: this.speed,
+      activeMerchant: this.merchantSystem.activeMerchant,
+      merchantPhase: this.merchantSystem.phase,
+      merchantPos: this.merchantSystem.pos,
+      merchantFacing: this.merchantSystem.facing,
+    };
   }
 
   private onTick(deltaTick: number): void {
@@ -2869,21 +2895,9 @@ export class SimulationEngine {
     };
   }
 
-  /** Per-tick-batch snapshot stream for the PixiJS renderer (not throttled). */
-  public subscribeRender(listener: SimListener): () => void {
-    this.renderListeners.add(listener);
-    listener(this.getSnapshot());
-    return () => {
-      this.renderListeners.delete(listener);
-    };
-  }
-
   private notify(): void {
     const snap = this.getSnapshot();
     this.lastUiNotifyMs = Date.now();
-    for (const listener of this.renderListeners) {
-      listener(snap);
-    }
     for (const listener of this.listeners) {
       listener(snap);
     }

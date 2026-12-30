@@ -12,9 +12,10 @@ import {
 import type {
   BedHoverInfo,
   MerchantId,
+  RenderSimState,
   RoomInfo,
   SeasonType,
-  SimSnapshot,
+  TaskType,
   TileCell,
   ToolMode,
   VillagerVariant,
@@ -79,6 +80,56 @@ interface VillagerVisual {
   emoteSprite: Sprite;
   animAccumMs: number;
   frameIndex: number;
+  renderX: number;
+  renderY: number;
+  facingLeft: boolean;
+}
+
+interface TribeNpcVisual {
+  sprite: Sprite;
+  carry: Sprite;
+  emote: Sprite;
+  renderX: number;
+  renderY: number;
+}
+
+interface CourierVisual {
+  sprite: Sprite;
+  carry: Sprite;
+  renderX: number;
+  renderY: number;
+}
+
+interface CaravanVisual {
+  vehicle: Sprite;
+  npc: Sprite;
+  renderX: number;
+  renderY: number;
+}
+
+interface TaskVisual {
+  type: TaskType;
+  targetX: number;
+  targetY: number;
+  ghost: Sprite | null;
+  marker: Sprite | null;
+  flag: Sprite | null;
+}
+
+function interpolatePos(
+  curX: number,
+  curY: number,
+  targetX: number,
+  targetY: number,
+  alpha: number
+): { x: number; y: number } {
+  const dx = targetX - curX;
+  const dy = targetY - curY;
+  const distSq = dx * dx + dy * dy;
+  if (distSq > 16 || distSq < 0.000025) {
+    return { x: targetX, y: targetY };
+  }
+  return { x: curX + dx * alpha, y: curY + dy * alpha };
 }
 
 function tileHash(x: number, y: number): number {
@@ -94,8 +145,6 @@ function clusterNoise(x: number, y: number): number {
 export class ColonyRenderer {
   private readonly engine: SimulationEngine;
   private lastTaskOverlayTick = -10;
-  private cachedSnap: SimSnapshot | null = null;
-  private unsubSnap: (() => void) | null = null;
   private readonly hostElement: HTMLElement;
   private app: Application | null = null;
   private camera: CameraController | null = null;
@@ -186,12 +235,27 @@ export class ColonyRenderer {
   private weatherSpawnAccumMs = 0;
   private elapsedRenderMs = 0;
   private readonly villagerVisuals = new Map<string, VillagerVisual>();
-  private readonly tribeNpcVisuals = new Map<
-    string,
-    { sprite: Sprite; carry: Sprite; emote: Sprite }
-  >();
-  private readonly tribeCourierVisuals = new Map<string, { sprite: Sprite; carry: Sprite }>();
-  private readonly caravanVisuals = new Map<string, { vehicle: Sprite; npc: Sprite }>();
+  private readonly tribeNpcVisuals = new Map<string, TribeNpcVisual>();
+  private readonly tribeCourierVisuals = new Map<string, CourierVisual>();
+  private readonly caravanVisuals = new Map<string, CaravanVisual>();
+  private readonly taskVisuals = new Map<string, TaskVisual>();
+  private readonly reusableVisibleKeys = new Set<string>();
+  private readonly reusableAliveVillagers = new Set<string>();
+  private readonly reusableActiveTribeNpcs = new Set<string>();
+  private readonly reusableAliveTribeNpcs = new Set<string>();
+  private readonly reusableActiveCouriers = new Set<string>();
+  private readonly reusableActiveCaravans = new Set<string>();
+  private readonly reusableActiveTasks = new Set<string>();
+  private lastSeasonalCacheKey = '';
+  private lastWaterWinter: boolean | null = null;
+  private waterDirty = true;
+  private lightmapAccumMs = 0;
+  private lightmapDirty = true;
+  private lastLightmapDarkness = -1;
+  private lastTaskProgressDrawn = false;
+  private merchantRenderX = 0;
+  private merchantRenderY = 0;
+  private merchantPosInitialized = false;
   private merchantVehicleSprite: Sprite | null = null;
   private merchantSnowSprite: Sprite | null = null;
   private merchantAutumnSprite: Sprite | null = null;
@@ -335,33 +399,51 @@ export class ColonyRenderer {
     window.addEventListener('pointerup', this.onPointerUpBound);
     app.canvas.addEventListener('contextmenu', this.onContextMenuBound);
 
-    this.unsubSnap = this.engine.subscribeRender((s) => {
-      this.cachedSnap = s;
-    });
     app.ticker.add((ticker) => {
+      const dt = Math.min(ticker.deltaMS, 50);
       this.engine.step(ticker.deltaMS);
-      const snap = this.cachedSnap ?? this.engine.getSnapshot();
+      const state = this.engine.getRenderState();
+      const gridChangedThisFrame = state.gridRevision !== this.lastGridRevision;
+      this.syncVisibleChunks(state.gridRevision, state.fogRevision);
+      this.elapsedRenderMs += dt;
+      this.syncVillagerEntities();
+      this.syncVillagersAndOcclusion(dt, state.tick, state.speed);
+      this.syncTribeVillagers(dt, state.speed);
+      this.syncMerchantNpc(state, dt);
+
       const follow = useGameStore.getState().followTarget;
       if (follow && this.camera) {
         let fx: number | null = null;
         let fy: number | null = null;
         if (follow.kind === 'villager') {
-          const v = snap.villagers.find((item) => item.id === follow.id);
-          if (v) {
-            fx = v.position.x;
-            fy = v.position.y;
+          const vis = this.villagerVisuals.get(follow.id);
+          if (vis) {
+            fx = vis.renderX;
+            fy = vis.renderY;
           }
         } else if (follow.kind === 'tribe_villager') {
-          const tv = snap.tribeVillagers.find((item) => item.id === follow.id);
-          if (tv) {
-            fx = tv.x;
-            fy = tv.y;
+          const tvVis = this.tribeNpcVisuals.get(follow.id);
+          if (tvVis) {
+            fx = tvVis.renderX;
+            fy = tvVis.renderY;
+          } else {
+            const tv = this.engine.tribeSystem.tribeVillagers.find((item) => item.id === follow.id);
+            if (tv) {
+              fx = tv.x;
+              fy = tv.y;
+            }
           }
         } else if (follow.kind === 'caravan') {
-          const rc = snap.regionalCaravans.find((item) => item.id === follow.id);
-          if (rc) {
-            fx = rc.x;
-            fy = rc.y;
+          const cVis = this.caravanVisuals.get(follow.id);
+          if (cVis) {
+            fx = cVis.renderX;
+            fy = cVis.renderY;
+          } else {
+            const rc = this.engine.tribeSystem.regionalCaravans.find((item) => item.id === follow.id);
+            if (rc) {
+              fx = rc.x;
+              fy = rc.y;
+            }
           }
         }
         if (fx !== null && fy !== null) {
@@ -369,28 +451,24 @@ export class ColonyRenderer {
             fx,
             fy,
             this.hostElement.clientWidth,
-            this.hostElement.clientHeight
+            this.hostElement.clientHeight,
+            dt
           );
         } else {
           useGameStore.getState().setFollowTarget(null);
         }
       }
-      this.syncVisibleChunks(snap.gridRevision, snap.fogRevision);
-      this.elapsedRenderMs += ticker.deltaMS;
-      this.syncVillagerEntities();
-      this.syncVillagersAndOcclusion(ticker.deltaMS, snap.tick);
-      this.syncTribeVillagers();
-      this.syncMerchantNpc(snap, ticker.deltaMS);
-      if (Math.abs(snap.tick - this.lastTaskOverlayTick) >= 2 || snap.gridRevision !== this.lastGridRevision) {
-        this.lastTaskOverlayTick = snap.tick;
-        this.syncTaskOverlays();
+
+      if (Math.abs(state.tick - this.lastTaskOverlayTick) >= 2 || gridChangedThisFrame) {
+        this.lastTaskOverlayTick = state.tick;
+        this.syncTaskOverlays(state.observerMode);
       }
       this.syncGhostPreview();
-      this.updateParticles(ticker.deltaMS, snap.isNight, snap.season);
-      this.updateSeasonalVisuals(snap.season, snap.nextSeason, snap.seasonTransition);
-      this.updateWaterAnimation(ticker.deltaMS, snap.season);
-      this.updateWeatherParticles(ticker.deltaMS, snap.season, snap.weather, snap.isNight);
-      this.updateDayNightLighting(snap.timeOfDay, snap.weather);
+      this.updateParticles(dt, state.isNight, state.season);
+      this.updateSeasonalVisuals(state.season, state.nextSeason, state.seasonTransition);
+      this.updateWaterAnimation(dt, state.season);
+      this.updateWeatherParticles(dt, state.season, state.weather, state.isNight);
+      this.updateDayNightLighting(dt, state.timeOfDay, state.weather, state.furnacesLit);
     });
   }
 
@@ -484,14 +562,13 @@ export class ColonyRenderer {
         const wy =
           (e.clientY - rect.top - this.worldContainer.position.y) /
           (this.worldContainer.scale.y * TILE_SIZE);
-        const snap = this.engine.getSnapshot();
-        for (const v of snap.villagers) {
+        for (const v of this.engine.world.entities) {
           if (Math.hypot(v.position.x - wx, v.position.y - wy) <= 1.25) {
             useGameStore.getState().setFollowTarget({ kind: 'villager', id: v.id, label: v.name });
             return;
           }
         }
-        for (const tv of snap.tribeVillagers) {
+        for (const tv of this.engine.tribeSystem.tribeVillagers) {
           if (Math.hypot(tv.x - wx, tv.y - wy) <= 1.25) {
             useGameStore
               .getState()
@@ -499,7 +576,7 @@ export class ColonyRenderer {
             return;
           }
         }
-        for (const rc of snap.regionalCaravans) {
+        for (const rc of this.engine.tribeSystem.regionalCaravans) {
           if (Math.hypot(rc.x - wx, rc.y - wy) <= 1.5) {
             useGameStore
               .getState()
@@ -662,12 +739,8 @@ export class ColonyRenderer {
         this.emberSpawnAccumMs += deltaMS;
         if (this.emberSpawnAccumMs >= 320) {
           this.emberSpawnAccumMs = 0;
-          const lights = this.merchantDynamicLight
-      ? [...this.lightSources, this.merchantDynamicLight]
-      : this.lightSources;
-
-    for (const light of lights) {
-            if (Math.random() < 0.65) {
+          const spawnEmber = (light: LightSource) => {
+            if (Math.random() < 0.65 && this.particles.length < 180) {
               this.particles.push({
                 x: light.x + (Math.random() - 0.5) * 4,
                 y: light.y,
@@ -678,6 +751,12 @@ export class ColonyRenderer {
                 color: Math.random() < 0.5 ? 0xffb84d : 0xffd56b,
               });
             }
+          };
+          for (let i = 0; i < this.lightSources.length; i++) {
+            spawnEmber(this.lightSources[i]);
+          }
+          if (this.merchantDynamicLight) {
+            spawnEmber(this.merchantDynamicLight);
           }
         }
       }
@@ -705,6 +784,11 @@ export class ColonyRenderer {
     nextSeason: SeasonType,
     blend: number
   ): void {
+    const blendStep = Math.round(blend * 100);
+    const cacheKey = `${season}|${nextSeason}|${blendStep}`;
+    if (cacheKey === this.lastSeasonalCacheKey) return;
+    this.lastSeasonalCacheKey = cacheKey;
+
     const cur = SEASON_PALETTES[season];
     const nxt = SEASON_PALETTES[nextSeason];
     const grassTint = blend > 0 ? lerpRgbColor(cur.grassTint, nxt.grassTint, blend) : cur.grassTint;
@@ -715,11 +799,11 @@ export class ColonyRenderer {
     const snowAlpha = cur.snowAlpha + (nxt.snowAlpha - cur.snowAlpha) * blend;
     const autumnAlpha = cur.autumnAlpha + (nxt.autumnAlpha - cur.autumnAlpha) * blend;
 
-    for (const gs of this.grassSprites) gs.tint = grassTint;
+    for (let i = 0; i < this.grassSprites.length; i++) this.grassSprites[i].tint = grassTint;
     this.cliffBevelGraphics.tint = grassTint;
-    for (const c of this.treeCanopies) c.tint = canopyTint;
-    for (const f of this.farmlandSprites) f.tint = farmlandTint;
-    for (const w of this.wheatSprites) w.tint = wheatTint;
+    for (let i = 0; i < this.treeCanopies.length; i++) this.treeCanopies[i].tint = canopyTint;
+    for (let i = 0; i < this.farmlandSprites.length; i++) this.farmlandSprites[i].tint = farmlandTint;
+    for (let i = 0; i < this.wheatSprites.length; i++) this.wheatSprites[i].tint = wheatTint;
 
     this.seasonalSnowLayer.alpha = snowAlpha;
     this.seasonalAutumnLayer.alpha = autumnAlpha;
@@ -806,7 +890,12 @@ export class ColonyRenderer {
     }
   }
 
-  private updateDayNightLighting(timeOfDay: number, weather: WeatherType): void {
+  private updateDayNightLighting(
+    deltaMS: number,
+    timeOfDay: number,
+    weather: WeatherType,
+    furnacesLit: boolean
+  ): void {
     const d = this.engine.seasonSystem.getDaylightRange();
     let darkness = 0;
     if (timeOfDay >= d.duskStart && timeOfDay < d.nightStart) {
@@ -826,11 +915,22 @@ export class ColonyRenderer {
     if (darkness <= 0.01 || !this.lightmapCtx || !this.warmGlowCtx) {
       this.lightmapSprite.visible = false;
       this.warmGlowSprite.visible = false;
+      this.lastLightmapDarkness = 0;
       return;
     }
 
     this.lightmapSprite.visible = true;
     this.warmGlowSprite.visible = true;
+
+    // Throttle lightmap canvas redraw & GPU texture upload to ~20 Hz (50ms) unless camera/darkness changed.
+    this.lightmapAccumMs += deltaMS;
+    const darknessDelta = Math.abs(darkness - this.lastLightmapDarkness);
+    if (!this.lightmapDirty && darknessDelta < 0.015 && this.lightmapAccumMs < 50) {
+      return;
+    }
+    this.lightmapAccumMs = 0;
+    this.lightmapDirty = false;
+    this.lastLightmapDarkness = darkness;
 
     const w = this.lightmapCanvas.width;
     const h = this.lightmapCanvas.height;
@@ -858,13 +958,8 @@ export class ColonyRenderer {
     const glowCtx = this.warmGlowCtx;
     glowCtx.clearRect(0, 0, w, h);
 
-    const lights = this.merchantDynamicLight
-      ? [...this.lightSources, this.merchantDynamicLight]
-      : this.lightSources;
-
-    const furnacesLit = this.cachedSnap?.furnacesLit ?? true;
-    for (const light of lights) {
-      if (light.isFurnace && !furnacesLit) continue;
+    const drawLight = (light: LightSource) => {
+      if (light.isFurnace && !furnacesLit) return;
       const flicker =
         1 +
         Math.sin(this.elapsedRenderMs * 0.008 + light.phase) * 0.035 +
@@ -892,6 +987,13 @@ export class ColonyRenderer {
       glowCtx.beginPath();
       glowCtx.arc(lx, ly, glowR, 0, Math.PI * 2);
       glowCtx.fill();
+    };
+
+    for (let i = 0; i < this.lightSources.length; i++) {
+      drawLight(this.lightSources[i]);
+    }
+    if (this.merchantDynamicLight) {
+      drawLight(this.merchantDynamicLight);
     }
 
     this.warmGlowSprite.alpha = Math.min(0.18, (darkness / 0.78) * 0.16);
@@ -917,14 +1019,41 @@ export class ColonyRenderer {
     const maxCy = Math.min(MAX_CHUNK_COORD, Math.floor(bounds.maxY / chunkPx) + 1);
 
     const rangeKey = `${minCx},${maxCx},${minCy},${maxCy}`;
+    const rangeChanged = rangeKey !== this.lastViewportChunkRange;
     const revisionChanged = gridRevision !== this.lastGridRevision;
     const fogChanged = fogRevision !== this.lastFogRevision;
-    if (rangeKey === this.lastViewportChunkRange && !revisionChanged) {
+    if (!rangeChanged && !revisionChanged) {
       if (fogChanged) {
         this.lastFogRevision = fogRevision;
         this.redrawVisibleFog(minCx, maxCx, minCy, maxCy);
       }
       return;
+    }
+
+    // Fast path: when gridRevision bumped from an off-screen chunk (e.g. distant tribe),
+    // verify whether ANY visible chunk actually changed its per-chunk revision before rebuilding anything.
+    if (!rangeChanged && revisionChanged) {
+      let anyVisibleDirty = false;
+      for (let cy = minCy; cy <= maxCy && !anyVisibleDirty; cy++) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          const key = chunkKey(cx, cy);
+          const existing = this.chunkCache.get(key);
+          const worldChunk = this.engine.grid.chunkSystem.getChunkIfLoaded(cx, cy);
+          const targetRev = worldChunk ? worldChunk.revision : 0;
+          if (!existing || !existing.attached || existing.revisionBuilt !== targetRev) {
+            anyVisibleDirty = true;
+            break;
+          }
+        }
+      }
+      this.lastGridRevision = gridRevision;
+      if (!anyVisibleDirty) {
+        if (fogChanged) {
+          this.lastFogRevision = fogRevision;
+          this.redrawVisibleFog(minCx, maxCx, minCy, maxCy);
+        }
+        return;
+      }
     }
 
     this.lastViewportChunkRange = rangeKey;
@@ -938,16 +1067,16 @@ export class ColonyRenderer {
       height: (maxCy - minCy + 1) * chunkPx,
     };
 
-    const visibleKeys = new Set<string>();
+    this.reusableVisibleKeys.clear();
     for (let cy = minCy; cy <= maxCy; cy++) {
       for (let cx = minCx; cx <= maxCx; cx++) {
-        visibleKeys.add(chunkKey(cx, cy));
+        this.reusableVisibleKeys.add(chunkKey(cx, cy));
       }
     }
 
     // 1. Detach chunks that moved outside viewport
     for (const [key, entry] of this.chunkCache.entries()) {
-      if (!visibleKeys.has(key) && entry.attached) {
+      if (!this.reusableVisibleKeys.has(key) && entry.attached) {
         this.detachChunkEntry(entry);
       }
     }
@@ -963,18 +1092,20 @@ export class ColonyRenderer {
       }
     }
 
-    // 3. Build or attach visible chunks
+    // 3. Build or attach ONLY visible chunks whose own per-chunk revision changed
     for (let cy = minCy; cy <= maxCy; cy++) {
       for (let cx = minCx; cx <= maxCx; cx++) {
         const key = chunkKey(cx, cy);
         const existing = this.chunkCache.get(key);
-        const needsRebuild = !existing || (revisionChanged && existing.revisionBuilt !== gridRevision);
+        const worldChunk = this.engine.grid.chunkSystem.getOrCreateChunk(cx, cy);
+        const targetRev = worldChunk ? worldChunk.revision : 0;
+        const needsRebuild = !existing || existing.revisionBuilt !== targetRev;
         if (needsRebuild) {
           if (existing) {
             if (existing.attached) this.detachChunkEntry(existing);
             this.destroyChunkEntry(existing);
           }
-          const built = this.buildChunkEntry(cx, cy, key, gridRevision);
+          const built = this.buildChunkEntry(cx, cy, key, targetRev);
           if (built) {
             this.chunkCache.set(key, built);
             this.attachChunkEntry(built);
@@ -994,7 +1125,7 @@ export class ColonyRenderer {
     this.occludables.length = 0;
     this.lightSources.length = 0;
 
-    for (const key of visibleKeys) {
+    for (const key of this.reusableVisibleKeys) {
       const entry = this.chunkCache.get(key);
       if (!entry || !entry.attached) continue;
       this.grassSprites.push(...entry.grassSprites);
@@ -1006,7 +1137,14 @@ export class ColonyRenderer {
       this.lightSources.push(...entry.lightSources);
     }
 
-    this.drawGridOverlayForRange(minCx, maxCx, minCy, maxCy);
+    // Invalidate seasonal/water/lightmap caches so freshly built/attached chunks pick up tints immediately
+    this.lastSeasonalCacheKey = '';
+    this.waterDirty = true;
+    this.lightmapDirty = true;
+
+    if (rangeChanged) {
+      this.drawGridOverlayForRange(minCx, maxCx, minCy, maxCy);
+    }
     this.redrawVisibleFog(minCx, maxCx, minCy, maxCy);
   }
 
@@ -1408,25 +1546,30 @@ export class ColonyRenderer {
 
   private updateWaterAnimation(deltaMS: number, season: SeasonType): void {
     if (!this.textures || this.waterSprites.length === 0) return;
-    if (season === 'WINTER') {
-      for (const ws of this.waterSprites) {
-        if (ws.texture !== this.textures.frozenWater) {
-          ws.texture = this.textures.frozenWater;
-        }
+    const isWinter = season === 'WINTER';
+    if (isWinter) {
+      if (this.lastWaterWinter === true && !this.waterDirty) return;
+      this.lastWaterWinter = true;
+      this.waterDirty = false;
+      for (let i = 0; i < this.waterSprites.length; i++) {
+        this.waterSprites[i].texture = this.textures.frozenWater;
       }
       return;
     }
 
+    let frameSwitched = false;
     this.waterAnimAccumMs += deltaMS;
     if (this.waterAnimAccumMs >= 380) {
       this.waterAnimAccumMs = 0;
       this.waterFrameIndex = (this.waterFrameIndex + 1) % 3;
+      frameSwitched = true;
     }
+    if (!frameSwitched && this.lastWaterWinter !== true && !this.waterDirty) return;
+    this.lastWaterWinter = false;
+    this.waterDirty = false;
     const targetTex = this.textures.waterFrames[this.waterFrameIndex];
-    for (const ws of this.waterSprites) {
-      if (ws.texture !== targetTex) {
-        ws.texture = targetTex;
-      }
+    for (let i = 0; i < this.waterSprites.length; i++) {
+      this.waterSprites[i].texture = targetTex;
     }
   }
 
@@ -1865,12 +2008,12 @@ export class ColonyRenderer {
 
   private syncVillagerEntities(): void {
     if (!this.textures) return;
-    const aliveIds = new Set<string>();
+    this.reusableAliveVillagers.clear();
     for (const v of this.engine.world.entities) {
-      aliveIds.add(v.id);
+      this.reusableAliveVillagers.add(v.id);
     }
     for (const [id, vis] of this.villagerVisuals.entries()) {
-      if (!aliveIds.has(id)) {
+      if (!this.reusableAliveVillagers.has(id)) {
         vis.sprite.destroy();
         vis.carrySprite.destroy();
         vis.label.destroy();
@@ -1885,7 +2028,7 @@ export class ColonyRenderer {
     for (const v of this.engine.world.entities) {
       if (this.villagerVisuals.has(v.id)) continue;
 
-      const sprite = new Sprite(this.textures.villagerFrames[v.variant][0]);
+      const sprite = new Sprite(this.textures.villagerFrames[v.variant][v.lifeStage][0]);
       sprite.anchor.set(0.5, 1);
       this.ySortedLayer.addChild(sprite);
 
@@ -1939,17 +2082,23 @@ export class ColonyRenderer {
         emoteSprite,
         animAccumMs: 0,
         frameIndex: 0,
+        renderX: v.position.x,
+        renderY: v.position.y,
+        facingLeft: false,
       });
     }
   }
 
   private buildMerchantNpc(): void {
     if (!this.textures) return;
-    const snap = this.engine.getSnapshot();
-    const px = Math.round(snap.merchantPos.x * TILE_SIZE);
-    const py = Math.round(snap.merchantPos.y * TILE_SIZE);
+    const state = this.engine.getRenderState();
+    this.merchantRenderX = state.merchantPos.x;
+    this.merchantRenderY = state.merchantPos.y;
+    this.merchantPosInitialized = true;
+    const px = this.merchantRenderX * TILE_SIZE;
+    const py = this.merchantRenderY * TILE_SIZE;
 
-    const vehicle = new Sprite(this.textures.merchantStalls[snap.activeMerchant.id][0]);
+    const vehicle = new Sprite(this.textures.merchantStalls[state.activeMerchant.id][0]);
     vehicle.anchor.set(0.5, 1);
     vehicle.position.set(px, py);
     vehicle.zIndex = py;
@@ -1973,7 +2122,7 @@ export class ColonyRenderer {
 
     this.ySortedLayer.addChild(vehicle);
 
-    const npc = new Sprite(this.textures.merchants[snap.activeMerchant.id][0]);
+    const npc = new Sprite(this.textures.merchants[state.activeMerchant.id][0]);
     npc.anchor.set(0.5, 1);
     npc.position.set(px - 22, py + 2);
     npc.zIndex = py + 2;
@@ -1981,7 +2130,7 @@ export class ColonyRenderer {
     this.ySortedLayer.addChild(npc);
 
     const label = new Text({
-      text: snap.activeMerchant.name,
+      text: state.activeMerchant.name,
       style: {
         fontFamily: 'monospace',
         fontSize: 8,
@@ -1992,24 +2141,27 @@ export class ColonyRenderer {
     label.anchor.set(0.5, 0);
     label.position.set(px - 22, py + 3);
     this.merchantLabel = label;
-    this.lastMerchantId = snap.activeMerchant.id;
+    this.lastMerchantId = state.activeMerchant.id;
     this.uiOverlayLayer.addChild(label);
   }
 
-  private syncTribeVillagers(): void {
+  private syncTribeVillagers(deltaMS: number, speed: number): void {
     if (!this.textures) return;
-    const walkFrame = Math.floor(this.elapsedRenderMs / 160) % 4;
-    const activeIds = new Set<string>();
-    const aliveIds = new Set<string>();
+    const moveAlpha = 1 - Math.exp(-deltaMS * 0.018 * Math.max(1, speed));
+    const walkFrame = Math.floor(this.elapsedRenderMs / 150) % 4;
+    this.reusableActiveTribeNpcs.clear();
+    this.reusableAliveTribeNpcs.clear();
 
     for (const npc of this.engine.tribeSystem.tribeVillagers) {
-      aliveIds.add(npc.id);
+      this.reusableAliveTribeNpcs.add(npc.id);
       const cx = Math.floor(npc.x / CHUNK_SIZE);
       const cy = Math.floor(npc.y / CHUNK_SIZE);
       const chunk = this.chunkCache.get(`${cx},${cy}`);
       if (!chunk || !chunk.attached) {
         const existing = this.tribeNpcVisuals.get(npc.id);
         if (existing) {
+          existing.renderX = npc.x;
+          existing.renderY = npc.y;
           existing.sprite.visible = false;
           existing.carry.visible = false;
           existing.emote.visible = false;
@@ -2017,10 +2169,10 @@ export class ColonyRenderer {
         continue;
       }
 
-      activeIds.add(npc.id);
+      this.reusableActiveTribeNpcs.add(npc.id);
       let vis = this.tribeNpcVisuals.get(npc.id);
       if (!vis) {
-        const sprite = new Sprite(this.textures.tribeVillagerFrames[npc.tribeId][0]);
+        const sprite = new Sprite(this.textures.tribeVillagerFrames[npc.tribeId][npc.lifeStage][0]);
         sprite.anchor.set(0.5, 1);
         this.ySortedLayer.addChild(sprite);
 
@@ -2034,24 +2186,23 @@ export class ColonyRenderer {
         emote.visible = false;
         this.uiOverlayLayer.addChild(emote);
 
-        vis = { sprite, carry, emote };
+        vis = { sprite, carry, emote, renderX: npc.x, renderY: npc.y };
         this.tribeNpcVisuals.set(npc.id, vis);
       }
 
+      const nextPos = interpolatePos(vis.renderX, vis.renderY, npc.x, npc.y, moveAlpha);
+      vis.renderX = nextPos.x;
+      vis.renderY = nextPos.y;
+
       vis.sprite.visible = true;
-      const sc = npc.lifeStage === 'CHILD' ? 0.78 : 1.0;
-      vis.sprite.scale.set(sc);
-      vis.sprite.tint = npc.isSick
-        ? 0xb8e0a8
-        : npc.lifeStage === 'ELDER'
-          ? 0xe8e4dc
-          : 0xffffff;
+      // Integer 1:1 scale (dedicated pixel-aligned CHILD / ADULT / ELDER frames — zero mixels!)
+      vis.sprite.scale.set(npc.facing === 'left' ? -1 : 1, 1);
+      vis.sprite.tint = npc.isSick ? 0xc2e6b0 : 0xffffff;
       const frame = npc.state === 'MOVING' ? walkFrame : 0;
-      vis.sprite.texture = this.textures.tribeVillagerFrames[npc.tribeId][frame];
-      const px = Math.round(npc.x * TILE_SIZE);
-      const py = Math.round(npc.y * TILE_SIZE);
+      vis.sprite.texture = this.textures.tribeVillagerFrames[npc.tribeId][npc.lifeStage][frame];
+      const px = vis.renderX * TILE_SIZE;
+      const py = vis.renderY * TILE_SIZE;
       vis.sprite.position.set(px, py);
-      vis.sprite.scale.x = npc.facing === 'left' ? -1 : 1;
       vis.sprite.zIndex = npc.state === 'SLEEPING' ? py - 6 : py;
 
       if (npc.carryingItem && npc.state !== 'SLEEPING') {
@@ -2087,12 +2238,12 @@ export class ColonyRenderer {
     }
 
     for (const [id, vis] of this.tribeNpcVisuals.entries()) {
-      if (!aliveIds.has(id)) {
+      if (!this.reusableAliveTribeNpcs.has(id)) {
         vis.sprite.destroy();
         vis.carry.destroy();
         vis.emote.destroy();
         this.tribeNpcVisuals.delete(id);
-      } else if (!activeIds.has(id)) {
+      } else if (!this.reusableActiveTribeNpcs.has(id)) {
         vis.sprite.visible = false;
         vis.carry.visible = false;
         vis.emote.visible = false;
@@ -2100,7 +2251,7 @@ export class ColonyRenderer {
     }
 
     // Couriers
-    const activeCouriers = new Set<string>();
+    this.reusableActiveCouriers.clear();
     for (const c of this.engine.tribeSystem.tribeCouriers) {
       const cx = Math.floor(c.x / CHUNK_SIZE);
       const cy = Math.floor(c.y / CHUNK_SIZE);
@@ -2108,16 +2259,18 @@ export class ColonyRenderer {
       if (!chunk || !chunk.attached) {
         const existing = this.tribeCourierVisuals.get(c.id);
         if (existing) {
+          existing.renderX = c.x;
+          existing.renderY = c.y;
           existing.sprite.visible = false;
           existing.carry.visible = false;
         }
         continue;
       }
 
-      activeCouriers.add(c.id);
+      this.reusableActiveCouriers.add(c.id);
       let cVis = this.tribeCourierVisuals.get(c.id);
       if (!cVis) {
-        const sprite = new Sprite(this.textures.tribeVillagerFrames[c.fromTribeId][0]);
+        const sprite = new Sprite(this.textures.tribeVillagerFrames[c.fromTribeId].ADULT[0]);
         sprite.anchor.set(0.5, 1);
         this.ySortedLayer.addChild(sprite);
 
@@ -2125,15 +2278,19 @@ export class ColonyRenderer {
         carry.anchor.set(0.5, 1);
         this.ySortedLayer.addChild(carry);
 
-        cVis = { sprite, carry };
+        cVis = { sprite, carry, renderX: c.x, renderY: c.y };
         this.tribeCourierVisuals.set(c.id, cVis);
       }
+      const nextPos = interpolatePos(cVis.renderX, cVis.renderY, c.x, c.y, moveAlpha);
+      cVis.renderX = nextPos.x;
+      cVis.renderY = nextPos.y;
+
       const frame = c.phase === 'VISITING' ? 0 : walkFrame;
-      cVis.sprite.texture = this.textures.tribeVillagerFrames[c.fromTribeId][frame];
-      const px = Math.round(c.x * TILE_SIZE);
-      const py = Math.round(c.y * TILE_SIZE);
+      cVis.sprite.texture = this.textures.tribeVillagerFrames[c.fromTribeId].ADULT[frame];
+      const px = cVis.renderX * TILE_SIZE;
+      const py = cVis.renderY * TILE_SIZE;
       cVis.sprite.position.set(px, py);
-      cVis.sprite.scale.x = c.facing === 'left' ? -1 : 1;
+      cVis.sprite.scale.set(c.facing === 'left' ? -1 : 1, 1);
       cVis.sprite.zIndex = py;
       cVis.sprite.visible = true;
 
@@ -2143,14 +2300,14 @@ export class ColonyRenderer {
     }
 
     for (const [id, cVis] of this.tribeCourierVisuals.entries()) {
-      if (!activeCouriers.has(id)) {
+      if (!this.reusableActiveCouriers.has(id)) {
         cVis.sprite.visible = false;
         cVis.carry.visible = false;
       }
     }
 
     // Regional Merchant Caravans
-    const activeCaravans = new Set<string>();
+    this.reusableActiveCaravans.clear();
     const stallFrame = Math.floor(this.elapsedRenderMs / 450) % 2;
     for (const car of this.engine.tribeSystem.regionalCaravans) {
       const cx = Math.floor(car.x / CHUNK_SIZE);
@@ -2159,13 +2316,15 @@ export class ColonyRenderer {
       if (!chunk || !chunk.attached) {
         const existing = this.caravanVisuals.get(car.id);
         if (existing) {
+          existing.renderX = car.x;
+          existing.renderY = car.y;
           existing.vehicle.visible = false;
           existing.npc.visible = false;
         }
         continue;
       }
 
-      activeCaravans.add(car.id);
+      this.reusableActiveCaravans.add(car.id);
       let vis = this.caravanVisuals.get(car.id);
       if (!vis) {
         const vehicle = new Sprite(this.textures.merchantCarts[car.merchantVariant][0]);
@@ -2176,31 +2335,37 @@ export class ColonyRenderer {
         npc.anchor.set(0.5, 1);
         this.ySortedLayer.addChild(npc);
 
-        vis = { vehicle, npc };
+        vis = { vehicle, npc, renderX: car.x, renderY: car.y };
         this.caravanVisuals.set(car.id, vis);
       }
 
-      const px = Math.round(car.x * TILE_SIZE);
-      const py = Math.round(car.y * TILE_SIZE);
+      const nextPos = interpolatePos(vis.renderX, vis.renderY, car.x, car.y, moveAlpha);
+      vis.renderX = nextPos.x;
+      vis.renderY = nextPos.y;
+
+      const px = vis.renderX * TILE_SIZE;
+      const py = vis.renderY * TILE_SIZE;
       vis.vehicle.visible = true;
       vis.npc.visible = true;
 
       if (car.phase === 'TRADING') {
         vis.vehicle.texture = this.textures.merchantStalls[car.merchantVariant][stallFrame];
-        vis.vehicle.scale.x = 1;
+        vis.vehicle.scale.set(1, 1);
         vis.vehicle.position.set(px, py);
         vis.vehicle.zIndex = py;
 
-        vis.npc.texture = this.textures.merchants[car.merchantVariant][stallFrame];
+        vis.npc.texture = this.textures.merchants[car.merchantVariant][stallFrame === 1 ? 2 : 0];
+        vis.npc.scale.set(1, 1);
         vis.npc.position.set(px - 20, py + 2);
         vis.npc.zIndex = py + 1;
       } else {
         vis.vehicle.texture = this.textures.merchantCarts[car.merchantVariant][walkFrame];
-        vis.vehicle.scale.x = car.facing === 'right' ? -1 : 1;
+        vis.vehicle.scale.set(car.facing === 'right' ? -1 : 1, 1);
         vis.vehicle.position.set(px, py);
         vis.vehicle.zIndex = py;
 
-        vis.npc.texture = this.textures.merchants[car.merchantVariant][0];
+        vis.npc.texture = this.textures.merchants[car.merchantVariant][walkFrame];
+        vis.npc.scale.set(car.facing === 'right' ? -1 : 1, 1);
         vis.npc.position.set(px + (car.facing === 'right' ? -16 : 16), py + 2);
         vis.npc.zIndex = py + 1;
 
@@ -2219,14 +2384,14 @@ export class ColonyRenderer {
     }
 
     for (const [id, vis] of this.caravanVisuals.entries()) {
-      if (!activeCaravans.has(id)) {
+      if (!this.reusableActiveCaravans.has(id)) {
         vis.vehicle.visible = false;
         vis.npc.visible = false;
       }
     }
   }
 
-  private syncMerchantNpc(snap: SimSnapshot, deltaMS: number): void {
+  private syncMerchantNpc(state: RenderSimState, deltaMS: number): void {
     if (
       !this.textures ||
       !this.merchantVehicleSprite ||
@@ -2238,18 +2403,37 @@ export class ColonyRenderer {
       return;
     }
 
-    const merchantId = snap.activeMerchant.id;
+    const merchantId = state.activeMerchant.id;
     if (this.lastMerchantId !== merchantId) {
       this.lastMerchantId = merchantId;
-      this.merchantLabel.text = snap.activeMerchant.name;
+      this.merchantLabel.text = state.activeMerchant.name;
+      this.merchantRenderX = state.merchantPos.x;
+      this.merchantRenderY = state.merchantPos.y;
     }
 
-    const px = Math.round(snap.merchantPos.x * TILE_SIZE);
-    const py = Math.round(snap.merchantPos.y * TILE_SIZE);
+    if (!this.merchantPosInitialized) {
+      this.merchantRenderX = state.merchantPos.x;
+      this.merchantRenderY = state.merchantPos.y;
+      this.merchantPosInitialized = true;
+    } else {
+      const moveAlpha = 1 - Math.exp(-deltaMS * 0.018 * Math.max(1, state.speed));
+      const nextPos = interpolatePos(
+        this.merchantRenderX,
+        this.merchantRenderY,
+        state.merchantPos.x,
+        state.merchantPos.y,
+        moveAlpha
+      );
+      this.merchantRenderX = nextPos.x;
+      this.merchantRenderY = nextPos.y;
+    }
 
-    if (snap.merchantPhase === 'PARKED') {
-      if (this.engine.getSpeed() > 0) {
-        this.merchantAnimAccumMs += deltaMS * this.engine.getSpeed();
+    const px = this.merchantRenderX * TILE_SIZE;
+    const py = this.merchantRenderY * TILE_SIZE;
+
+    if (state.merchantPhase === 'PARKED') {
+      if (state.speed > 0) {
+        this.merchantAnimAccumMs += deltaMS * state.speed;
         if (this.merchantAnimAccumMs >= 480) {
           this.merchantAnimAccumMs = 0;
           this.merchantIdleFrame = (this.merchantIdleFrame + 1) % 2;
@@ -2259,37 +2443,38 @@ export class ColonyRenderer {
       this.merchantDustAccumMs = 0;
       this.merchantVehicleSprite.texture =
         this.textures.merchantStalls[merchantId][this.merchantIdleFrame];
-      this.merchantVehicleSprite.scale.x = 1;
+      this.merchantVehicleSprite.scale.set(1, 1);
       this.merchantVehicleSprite.position.set(px, py);
       this.merchantVehicleSprite.zIndex = py;
 
       this.merchantSnowSprite.texture = this.textures.seasonal.snowCapStall;
-      this.merchantSnowSprite.scale.x = 1;
+      this.merchantSnowSprite.scale.set(1, 1);
       this.merchantSnowSprite.position.set(px, py);
       this.merchantSnowSprite.zIndex = py + 0.1;
       this.merchantAutumnSprite.texture = this.textures.seasonal.autumnLeavesStall;
-      this.merchantAutumnSprite.scale.x = 1;
+      this.merchantAutumnSprite.scale.set(1, 1);
       this.merchantAutumnSprite.position.set(px, py);
       this.merchantAutumnSprite.zIndex = py + 0.2;
       this.merchantAutumnSprite.visible = true;
 
-      this.merchantSprite.texture = this.textures.merchants[merchantId][this.merchantIdleFrame];
+      this.merchantSprite.texture = this.textures.merchants[merchantId][this.merchantIdleFrame === 1 ? 2 : 0];
+      this.merchantSprite.scale.set(1, 1);
       this.merchantSprite.visible = true;
-      this.merchantSprite.position.set(px - 22, py + 2 - (this.merchantIdleFrame === 1 ? 1 : 0));
+      this.merchantSprite.position.set(px - 22, py + 2);
       this.merchantSprite.zIndex = py + 2;
       this.merchantLabel.position.set(px - 22, py + 3);
     } else {
-      if (this.engine.getSpeed() > 0) {
-        this.merchantAnimAccumMs += deltaMS * this.engine.getSpeed();
+      if (state.speed > 0) {
+        this.merchantAnimAccumMs += deltaMS * state.speed;
         if (this.merchantAnimAccumMs >= 130) {
           this.merchantAnimAccumMs = 0;
           this.merchantCartFrame = (this.merchantCartFrame + 1) % 4;
         }
         // Wheel dust particles while cart is moving
-        this.merchantDustAccumMs += deltaMS * this.engine.getSpeed();
+        this.merchantDustAccumMs += deltaMS * state.speed;
         if (this.merchantDustAccumMs >= 180 && this.particles.length < 180) {
           this.merchantDustAccumMs = 0;
-          const dustDir = snap.merchantFacing === 'right' ? -1 : 1;
+          const dustDir = state.merchantFacing === 'right' ? -1 : 1;
           this.particles.push({
             x: px + dustDir * 12,
             y: py - 2,
@@ -2303,21 +2488,21 @@ export class ColonyRenderer {
       }
       this.merchantVehicleSprite.texture =
         this.textures.merchantCarts[merchantId][this.merchantCartFrame];
-      this.merchantVehicleSprite.scale.x = snap.merchantFacing === 'right' ? -1 : 1;
+      this.merchantVehicleSprite.scale.set(state.merchantFacing === 'right' ? -1 : 1, 1);
       this.merchantVehicleSprite.position.set(px, py);
       this.merchantVehicleSprite.zIndex = py;
 
       this.merchantSnowSprite.texture = this.textures.seasonal.snowCapCart;
-      this.merchantSnowSprite.scale.x = this.merchantVehicleSprite.scale.x;
+      this.merchantSnowSprite.scale.set(this.merchantVehicleSprite.scale.x, 1);
       this.merchantSnowSprite.position.set(px, py);
       this.merchantSnowSprite.zIndex = py + 0.1;
       this.merchantAutumnSprite.visible = false;
 
-      const walkSide = snap.merchantFacing === 'right' ? -18 : 18;
-      this.merchantSprite.texture = this.textures.merchants[merchantId][this.merchantCartFrame % 2];
+      const walkSide = state.merchantFacing === 'right' ? -18 : 18;
+      this.merchantSprite.texture = this.textures.merchants[merchantId][this.merchantCartFrame];
       this.merchantSprite.visible = true;
-      this.merchantSprite.scale.x = snap.merchantFacing === 'right' ? -1 : 1;
-      this.merchantSprite.position.set(px + walkSide, py + 2 - (this.merchantCartFrame % 2));
+      this.merchantSprite.scale.set(state.merchantFacing === 'right' ? -1 : 1, 1);
+      this.merchantSprite.position.set(px + walkSide, py + 2);
       this.merchantSprite.zIndex = py + 2;
       this.merchantLabel.position.set(px, py + 3);
     }
@@ -2327,15 +2512,15 @@ export class ColonyRenderer {
 
     if (merchantId === 'pak_budi' || merchantId === 'ardi' || merchantId === 'mbah_darto') {
       const lx =
-        snap.merchantPhase === 'PARKED'
+        state.merchantPhase === 'PARKED'
           ? px - 14
-          : snap.merchantFacing === 'right'
+          : state.merchantFacing === 'right'
             ? px + 10
             : px - 10;
       this.merchantDynamicLight = {
         x: lx,
         y: py - 16,
-        radius: snap.merchantPhase === 'PARKED' ? 76 : 58,
+        radius: state.merchantPhase === 'PARKED' ? 76 : 58,
         phase: 1.7,
       };
     } else {
@@ -2343,18 +2528,33 @@ export class ColonyRenderer {
     }
   }
 
-  private syncVillagersAndOcclusion(deltaMS: number, currentTick: number): void {
+  private syncVillagersAndOcclusion(deltaMS: number, currentTick: number, speed: number): void {
     if (!this.textures) return;
-    const isSimRunning = this.engine.getSpeed() > 0;
+    const isSimRunning = speed > 0;
     const villagers = this.engine.world.entities;
+    const moveAlpha = 1 - Math.exp(-deltaMS * 0.018 * Math.max(1, speed));
+
+    // Compute viewport bounds ONCE outside loop (zero per-entity allocation)
+    const bounds = this.camera?.getViewportWorldBounds(
+      this.hostElement.clientWidth,
+      this.hostElement.clientHeight
+    );
 
     for (const v of villagers) {
       const vis = this.villagerVisuals.get(v.id);
       if (!vis) continue;
 
+      const dxRaw = v.position.x - vis.renderX;
+      if (Math.abs(dxRaw) > 0.02) {
+        vis.facingLeft = dxRaw < 0;
+      }
+      const nextPos = interpolatePos(vis.renderX, vis.renderY, v.position.x, v.position.y, moveAlpha);
+      vis.renderX = nextPos.x;
+      vis.renderY = nextPos.y;
+
       const isMoving = isSimRunning && v.taskState === 'MOVING';
       if (isMoving) {
-        vis.animAccumMs += deltaMS * this.engine.getSpeed();
+        vis.animAccumMs += deltaMS * speed;
         if (vis.animAccumMs >= 130) {
           vis.animAccumMs = 0;
           vis.frameIndex = (vis.frameIndex + 1) % 4;
@@ -2364,17 +2564,13 @@ export class ColonyRenderer {
         vis.frameIndex = 0;
       }
 
-      vis.sprite.texture = this.textures.villagerFrames[vis.variant][vis.frameIndex];
+      vis.sprite.texture = this.textures.villagerFrames[vis.variant][v.lifeStage][vis.frameIndex];
 
-      const px = Math.round(v.position.x * TILE_SIZE);
+      const px = vis.renderX * TILE_SIZE;
       const isSleeping = v.taskState === 'SLEEPING' && v.sleepTarget !== null;
       const bedBaseY = isSleeping && v.sleepTarget ? (Math.floor(v.sleepTarget.y) + 1) * TILE_SIZE : 0;
-      const py = isSleeping ? bedBaseY - 8 : Math.round(v.position.y * TILE_SIZE);
+      const py = isSleeping ? bedBaseY - 8 : vis.renderY * TILE_SIZE;
 
-      const bounds = this.camera?.getViewportWorldBounds(
-        this.hostElement.clientWidth,
-        this.hostElement.clientHeight
-      );
       const inView =
         !bounds ||
         (px >= bounds.minX - 32 &&
@@ -2394,20 +2590,17 @@ export class ColonyRenderer {
         continue;
       }
 
-      const scale = v.lifeStage === 'CHILD' ? 0.78 : 1.0;
-      vis.sprite.scale.set(scale);
-      vis.sprite.tint = v.isSick
-        ? 0xb8e0a8
-        : v.lifeStage === 'ELDER'
-          ? 0xe8e4dc
-          : 0xffffff;
+      // Integer 1:1 scale (dedicated pixel-aligned CHILD / ADULT / ELDER frames — zero mixels!)
+      vis.sprite.scale.set(vis.facingLeft ? -1 : 1, 1);
+      vis.sprite.tint = v.isSick ? 0xc2e6b0 : 0xffffff;
+      vis.label.visible = true;
 
       vis.sprite.position.set(px, py);
       vis.sprite.zIndex = isSleeping ? bedBaseY - 2 : py;
 
       if (v.carryingItem && !isSleeping) {
         vis.carrySprite.texture = this.textures.carryItems[v.carryingItem];
-        vis.carrySprite.position.set(px + 4, py - 5);
+        vis.carrySprite.position.set(px + (vis.facingLeft ? -4 : 4), py - 5);
         vis.carrySprite.zIndex = py + 1;
         vis.carrySprite.visible = true;
       } else {
@@ -2473,10 +2666,12 @@ export class ColonyRenderer {
     }
 
     const fadeStep = Math.min(1, deltaMS * 0.015);
-    for (const item of this.occludables) {
+    for (let i = 0; i < this.occludables.length; i++) {
+      const item = this.occludables[i];
       let shouldHide = false;
       if (this.proximityHideEnabled && item.isOccluder) {
-        for (const v of villagers) {
+        for (let j = 0; j < villagers.length; j++) {
+          const v = villagers[j];
           const dx = Math.abs(v.position.x - item.baseTileX);
           const dy = item.baseTileY - v.position.y;
           if (dx <= item.radiusX && dy >= -0.15 && dy <= item.backRangeY) {
@@ -2490,87 +2685,133 @@ export class ColonyRenderer {
     }
   }
 
-  private syncTaskOverlays(): void {
+  private getBlueprintTexture(type: TaskType): Texture | null {
+    if (!this.textures) return null;
+    switch (type) {
+      case 'build_wall': return this.textures.walls[0];
+      case 'build_door': return this.textures.doorWood;
+      case 'build_floor': return this.textures.floorWood;
+      case 'build_bed': return this.textures.bed;
+      case 'build_crate': return this.textures.crate;
+      case 'build_fence': return this.textures.fences[0];
+      case 'build_torch': return this.textures.torch;
+      case 'build_flower_pot': return this.textures.flowerPot;
+      case 'build_oven': return this.textures.oven;
+      case 'build_smelter': return this.textures.smelter;
+      case 'build_anvil': return this.textures.anvil;
+      case 'build_road': return this.textures.roads[0];
+      case 'build_bridge': return this.textures.bridgeWood;
+      case 'build_watchtower': return this.textures.watchtower;
+      case 'build_outpost': return this.textures.outpostBanner[0];
+      case 'build_blast_furnace': return this.textures.blastFurnace;
+      case 'build_watermill': return this.textures.watermillFrames[0];
+      case 'build_covenant_hall': return this.textures.covenantHall;
+      case 'plant_wheat': return this.textures.farmland;
+      default: return null;
+    }
+  }
+
+  private isBottomAnchoredTask(type: TaskType): boolean {
+    return (
+      type === 'build_wall' ||
+      type === 'build_door' ||
+      type === 'build_bed' ||
+      type === 'build_crate' ||
+      type === 'build_fence' ||
+      type === 'build_torch' ||
+      type === 'build_flower_pot' ||
+      type === 'build_oven' ||
+      type === 'build_smelter' ||
+      type === 'build_anvil' ||
+      type === 'build_watchtower' ||
+      type === 'build_outpost' ||
+      type === 'build_blast_furnace' ||
+      type === 'build_watermill' ||
+      type === 'build_covenant_hall'
+    );
+  }
+
+  private syncTaskOverlays(observerView: boolean): void {
     if (!this.textures) return;
     const tasks = this.engine.taskManager.getAllTasks();
-    const observerView = this.cachedSnap?.observerMode ?? true;
+    this.reusableActiveTasks.clear();
 
-    this.taskOverlayContainer.removeChildren();
-    this.taskProgressGraphics.clear();
-
-    for (const task of tasks) {
+    let hasAnyProgress = false;
+    for (let i = 0; i < tasks.length; i++) {
+      const task = tasks[i];
+      this.reusableActiveTasks.add(task.id);
       const px = task.targetX * TILE_SIZE;
       const py = task.targetY * TILE_SIZE;
 
-      // Blueprint ghost preview for build/farm tasks
-      let blueprintTex = null;
-      if (task.type === 'build_wall') blueprintTex = this.textures.walls[0];
-      else if (task.type === 'build_door') blueprintTex = this.textures.doorWood;
-      else if (task.type === 'build_floor') blueprintTex = this.textures.floorWood;
-      else if (task.type === 'build_bed') blueprintTex = this.textures.bed;
-      else if (task.type === 'build_crate') blueprintTex = this.textures.crate;
-      else if (task.type === 'build_fence') blueprintTex = this.textures.fences[0];
-      else if (task.type === 'build_torch') blueprintTex = this.textures.torch;
-      else if (task.type === 'build_flower_pot') blueprintTex = this.textures.flowerPot;
-      else if (task.type === 'build_oven') blueprintTex = this.textures.oven;
-      else if (task.type === 'build_smelter') blueprintTex = this.textures.smelter;
-      else if (task.type === 'build_anvil') blueprintTex = this.textures.anvil;
-      else if (task.type === 'build_road') blueprintTex = this.textures.roads[0];
-      else if (task.type === 'build_bridge') blueprintTex = this.textures.bridgeWood;
-      else if (task.type === 'build_watchtower') blueprintTex = this.textures.watchtower;
-      else if (task.type === 'build_outpost') blueprintTex = this.textures.outpostBanner[0];
-      else if (task.type === 'build_blast_furnace') blueprintTex = this.textures.blastFurnace;
-      else if (task.type === 'build_watermill') blueprintTex = this.textures.watermillFrames[0];
-      else if (task.type === 'build_covenant_hall') blueprintTex = this.textures.covenantHall;
-      else if (task.type === 'plant_wheat') blueprintTex = this.textures.farmland;
-
-      if (blueprintTex) {
-        const ghost = new Sprite(blueprintTex);
-        if (
-          task.type === 'build_wall' ||
-          task.type === 'build_door' ||
-          task.type === 'build_bed' ||
-          task.type === 'build_crate' ||
-          task.type === 'build_fence' ||
-          task.type === 'build_torch' ||
-          task.type === 'build_flower_pot' ||
-          task.type === 'build_oven' ||
-          task.type === 'build_smelter' ||
-          task.type === 'build_anvil' ||
-          task.type === 'build_watchtower' ||
-          task.type === 'build_outpost' ||
-          task.type === 'build_blast_furnace' ||
-          task.type === 'build_watermill' ||
-          task.type === 'build_covenant_hall'
-        ) {
-          ghost.anchor.set(0, 1);
-          ghost.position.set(px, py + TILE_SIZE);
-        } else {
-          ghost.position.set(px, py);
+      let vis = this.taskVisuals.get(task.id);
+      if (!vis || vis.type !== task.type || vis.targetX !== task.targetX || vis.targetY !== task.targetY) {
+        if (vis) {
+          vis.ghost?.destroy();
+          vis.marker?.destroy();
+          vis.flag?.destroy();
         }
-        ghost.alpha = 0.5;
-        ghost.tint = 0xc9e8a8;
-        this.taskOverlayContainer.addChild(ghost);
-      }
+        let ghost: Sprite | null = null;
+        let marker: Sprite | null = null;
+        let flag: Sprite | null = null;
 
-      if (task.type === 'EXPLORE') {
-        const flagSprite = new Sprite(this.textures.exploreFlag[this.merchantIdleFrame]);
-        flagSprite.anchor.set(0, 1);
-        flagSprite.position.set(px, py + TILE_SIZE);
-        this.taskOverlayContainer.addChild(flagSprite);
-        continue;
-      }
+        const blueprintTex = this.getBlueprintTexture(task.type);
+        if (blueprintTex) {
+          ghost = new Sprite(blueprintTex);
+          if (this.isBottomAnchoredTask(task.type)) {
+            ghost.anchor.set(0, 1);
+            ghost.position.set(px, py + TILE_SIZE);
+          } else {
+            ghost.position.set(px, py);
+          }
+          ghost.alpha = 0.5;
+          ghost.tint = 0xc9e8a8;
+          this.taskOverlayContainer.addChild(ghost);
+        }
 
-      if (!observerView) {
-        const marker = new Sprite(this.textures.taskMarker);
-        marker.position.set(px, py);
-        this.taskOverlayContainer.addChild(marker);
+        if (task.type === 'EXPLORE') {
+          flag = new Sprite(this.textures.exploreFlag[this.merchantIdleFrame]);
+          flag.anchor.set(0, 1);
+          flag.position.set(px, py + TILE_SIZE);
+          this.taskOverlayContainer.addChild(flag);
+        } else if (!observerView) {
+          marker = new Sprite(this.textures.taskMarker);
+          marker.position.set(px, py);
+          this.taskOverlayContainer.addChild(marker);
+        }
+
+        vis = { type: task.type, targetX: task.targetX, targetY: task.targetY, ghost, marker, flag };
+        this.taskVisuals.set(task.id, vis);
+      } else if (vis.flag) {
+        vis.flag.texture = this.textures.exploreFlag[this.merchantIdleFrame];
       }
 
       if (task.progressTicks > 0) {
-        const pct = Math.min(1, task.progressTicks / task.workTicksRequired);
-        this.taskProgressGraphics.rect(px + 2, py - 4, 12, 3).fill(0x3b2618);
-        this.taskProgressGraphics.rect(px + 3, py - 3, Math.round(10 * pct), 1).fill(0xffa630);
+        hasAnyProgress = true;
+      }
+    }
+
+    for (const [id, vis] of this.taskVisuals.entries()) {
+      if (!this.reusableActiveTasks.has(id)) {
+        vis.ghost?.destroy();
+        vis.marker?.destroy();
+        vis.flag?.destroy();
+        this.taskVisuals.delete(id);
+      }
+    }
+
+    if (hasAnyProgress || this.lastTaskProgressDrawn) {
+      this.taskProgressGraphics.clear();
+      this.lastTaskProgressDrawn = hasAnyProgress;
+      if (hasAnyProgress) {
+        for (let i = 0; i < tasks.length; i++) {
+          const task = tasks[i];
+          if (task.progressTicks <= 0 || task.type === 'EXPLORE') continue;
+          const px = task.targetX * TILE_SIZE;
+          const py = task.targetY * TILE_SIZE;
+          const pct = Math.min(1, task.progressTicks / task.workTicksRequired);
+          this.taskProgressGraphics.rect(px + 2, py - 4, 12, 3).fill(0x3b2618);
+          this.taskProgressGraphics.rect(px + 3, py - 3, Math.round(10 * pct), 1).fill(0xffa630);
+        }
       }
     }
   }
@@ -2677,8 +2918,12 @@ export class ColonyRenderer {
 
   public destroy(): void {
     this.isDestroyed = true;
-    this.unsubSnap?.();
-    this.unsubSnap = null;
+    for (const vis of this.taskVisuals.values()) {
+      vis.ghost?.destroy();
+      vis.marker?.destroy();
+      vis.flag?.destroy();
+    }
+    this.taskVisuals.clear();
     if (this.app) {
       this.app.canvas.removeEventListener('pointerdown', this.onPointerDownBound);
       this.app.canvas.removeEventListener('pointermove', this.onPointerMoveBound);

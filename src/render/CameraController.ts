@@ -49,14 +49,16 @@ export class CameraController {
     tileX: number,
     tileY: number,
     viewportWidth: number,
-    viewportHeight: number
+    viewportHeight: number,
+    deltaMS = 16.67
   ): void {
     const worldX = tileX * TILE_SIZE;
     const worldY = tileY * TILE_SIZE;
     const targetPanX = viewportWidth / 2 - worldX * this.zoom;
     const targetPanY = viewportHeight / 2 - worldY * this.zoom;
-    this.panX += (targetPanX - this.panX) * 0.16;
-    this.panY += (targetPanY - this.panY) * 0.16;
+    const alpha = 1 - Math.exp(-Math.min(deltaMS, 50) * 0.012);
+    this.panX += (targetPanX - this.panX) * alpha;
+    this.panY += (targetPanY - this.panY) * alpha;
     this.applyTransform();
   }
 

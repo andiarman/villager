@@ -82,11 +82,33 @@ export class GridSystem {
     this.chunkSystem.applyDirtyChunks(dirty);
   }
 
+  private bumpChunkVisualRevision(x: number, y: number, chunk: WorldChunk, affectNeighbors: boolean): void {
+    chunk.revision++;
+    if (!affectNeighbors) return;
+    const lx = ((x % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const ly = ((y % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    if (lx === 0) {
+      const n = this.chunkSystem.getChunkIfLoaded(chunk.cx - 1, chunk.cy);
+      if (n) n.revision++;
+    } else if (lx === CHUNK_SIZE - 1) {
+      const n = this.chunkSystem.getChunkIfLoaded(chunk.cx + 1, chunk.cy);
+      if (n) n.revision++;
+    }
+    if (ly === 0) {
+      const n = this.chunkSystem.getChunkIfLoaded(chunk.cx, chunk.cy - 1);
+      if (n) n.revision++;
+    } else if (ly === CHUNK_SIZE - 1) {
+      const n = this.chunkSystem.getChunkIfLoaded(chunk.cx, chunk.cy + 1);
+      if (n) n.revision++;
+    }
+  }
+
   public setTerrain(x: number, y: number, terrain: TerrainType): void {
     const hit = this.getTileAndChunk(x, y);
     if (!hit || hit.tile.terrain === terrain) return;
     hit.tile.terrain = terrain;
     hit.chunk.isDirty = true;
+    this.bumpChunkVisualRevision(x, y, hit.chunk, true);
   }
 
   public setStructure(x: number, y: number, structure: StructureType): void {
@@ -94,15 +116,20 @@ export class GridSystem {
     if (!hit || hit.tile.structure === structure) return;
     hit.tile.structure = structure;
     hit.chunk.isDirty = true;
+    this.bumpChunkVisualRevision(x, y, hit.chunk, true);
   }
 
   public setResource(x: number, y: number, resource: ResourceType, resourceAmount?: number): void {
     const hit = this.getTileAndChunk(x, y);
     if (!hit) return;
     if (hit.tile.resource === resource && resourceAmount === undefined) return;
+    const visualChanged = hit.tile.resource !== resource;
     hit.tile.resource = resource;
     hit.tile.resourceAmount = resourceAmount;
     hit.chunk.isDirty = true;
+    if (visualChanged) {
+      this.bumpChunkVisualRevision(x, y, hit.chunk, false);
+    }
   }
 
   public depleteResource(
@@ -122,6 +149,7 @@ export class GridSystem {
     if (next <= 0) {
       hit.tile.resource = 'none';
       hit.chunk.isDirty = true;
+      this.bumpChunkVisualRevision(x, y, hit.chunk, false);
       return { depleted: true, remaining: 0, resourceType: rType };
     }
     hit.chunk.isDirty = true;
@@ -131,6 +159,7 @@ export class GridSystem {
   public setProp(x: number, y: number, prop: PropType): void {
     const hit = this.getTileAndChunk(x, y);
     if (!hit) return;
+    const visualChanged = hit.tile.prop !== prop;
     hit.tile.prop = prop;
     if (prop !== 'bed') {
       hit.tile.bedOwnerId = null;
@@ -138,6 +167,9 @@ export class GridSystem {
       hit.tile.bedOwnerId = null;
     }
     hit.chunk.isDirty = true;
+    if (visualChanged) {
+      this.bumpChunkVisualRevision(x, y, hit.chunk, true);
+    }
   }
 
   public setBedOwner(x: number, y: number, ownerId: string | null): void {
