@@ -56,6 +56,7 @@ interface GameUIState {
   merchantFacing: MerchantFacing;
   tradeOffers: readonly TradeOffer[];
   activeEvent: VillageEvent | null;
+  ruinNotification: { id: number; text: string } | null;
   villagers: readonly VillagerEntity[];
   showGrid: boolean;
   proximityHide: boolean;
@@ -74,9 +75,15 @@ interface GameUIState {
   engine: SimulationEngine | null;
   soundEngine: SoundEngine | null;
   photoCapturer: (() => string | null) | null;
+  cameraCenterer: ((tileX: number, tileY: number) => void) | null;
+  viewportBoundsGetter: (() => { minX: number; minY: number; maxX: number; maxY: number }) | null;
 
   bindEngine: (engine: SimulationEngine) => () => void;
   bindPhotoCapturer: (fn: (() => string | null) | null) => void;
+  bindCameraControls: (
+    centerer: ((tileX: number, tileY: number) => void) | null,
+    boundsGetter: (() => { minX: number; minY: number; maxX: number; maxY: number }) | null
+  ) => void;
   bindSoundEngine: (sound: SoundEngine | null) => void;
   bindPortraits: (
     merchants: Record<MerchantId, string>,
@@ -97,6 +104,7 @@ interface GameUIState {
   queueCraftTool: () => void;
   upgradeVillageTier: () => void;
   resolveVillageEvent: (accept: boolean) => void;
+  dismissRuinNotification: () => void;
   executeTrade: (offerId: string) => void;
   toggleLang: () => void;
   toggleHideUI: () => void;
@@ -114,6 +122,7 @@ interface GameUIState {
   setDevTransition: (blend: number | null) => void;
   setDevWeather: (weather: WeatherType) => void;
   setDevTimeOfDay: (timeOfDay: number) => void;
+  setDevRevealAllFog: () => void;
   resetDevOverrides: () => void;
 }
 
@@ -152,6 +161,7 @@ export const useGameStore = create<GameUIState>((set, get) => ({
   merchantFacing: 'left',
   tradeOffers: [],
   activeEvent: null,
+  ruinNotification: null,
   villagers: [],
   showGrid: false,
   proximityHide: true,
@@ -170,6 +180,8 @@ export const useGameStore = create<GameUIState>((set, get) => ({
   engine: null,
   soundEngine: null,
   photoCapturer: null,
+  cameraCenterer: null,
+  viewportBoundsGetter: null,
 
   bindEngine: (engine) => {
     set({ engine });
@@ -200,6 +212,7 @@ export const useGameStore = create<GameUIState>((set, get) => ({
         merchantFacing: snap.merchantFacing,
         tradeOffers: snap.tradeOffers,
         activeEvent: snap.activeEvent,
+        ruinNotification: snap.ruinNotification,
         villagers: snap.villagers,
       }));
     });
@@ -215,6 +228,10 @@ export const useGameStore = create<GameUIState>((set, get) => ({
 
   bindPhotoCapturer: (fn) => {
     set({ photoCapturer: fn });
+  },
+
+  bindCameraControls: (centerer, boundsGetter) => {
+    set({ cameraCenterer: centerer, viewportBoundsGetter: boundsGetter });
   },
 
   bindPortraits: (merchants, villagers) => {
@@ -300,6 +317,10 @@ export const useGameStore = create<GameUIState>((set, get) => ({
 
   resolveVillageEvent: (accept) => {
     get().engine?.resolveVillageEvent(accept);
+  },
+
+  dismissRuinNotification: () => {
+    get().engine?.dismissRuinNotification();
   },
 
   executeTrade: (offerId) => {
@@ -401,5 +422,6 @@ export const useGameStore = create<GameUIState>((set, get) => ({
   setDevTransition: (blend) => get().engine?.setDevTransition(blend),
   setDevWeather: (weather) => get().engine?.setDevWeather(weather),
   setDevTimeOfDay: (timeOfDay) => get().engine?.setDevTimeOfDay(timeOfDay),
+  setDevRevealAllFog: () => get().engine?.setDevRevealAllFog(),
   resetDevOverrides: () => get().engine?.resetDevOverrides(),
 }));

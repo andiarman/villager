@@ -1,6 +1,14 @@
 import { Application, Container, Graphics, Sprite, Text, Texture, TextureStyle } from 'pixi.js';
+import { chunkKey } from '../sim/ChunkSystem';
 import type { SimulationEngine } from '../sim/SimulationEngine';
-import { GRID_HEIGHT, GRID_WIDTH, TILE_SIZE } from '../sim/types';
+import {
+  CHUNK_SIZE,
+  GRID_HEIGHT,
+  GRID_WIDTH,
+  MAX_CHUNK_COORD,
+  MIN_CHUNK_COORD,
+  TILE_SIZE,
+} from '../sim/types';
 import type {
   BedHoverInfo,
   MerchantId,
@@ -103,6 +111,7 @@ export class ColonyRenderer {
   private readonly warmGlowCtx: CanvasRenderingContext2D | null;
   private readonly warmGlowTexture: Texture;
   private readonly warmGlowSprite: Sprite;
+  private readonly fogLayer = new Container();
   private readonly gridOverlayGraphics = new Graphics();
   private readonly uiOverlayLayer = new Container();
   private readonly taskOverlayContainer = new Container();
@@ -116,10 +125,42 @@ export class ColonyRenderer {
   private readonly occludables: OccludableTarget[] = [];
   private readonly treeCanopies: Sprite[] = [];
   private readonly grassSprites: Sprite[] = [];
+  private readonly waterSprites: Sprite[] = [];
   private readonly farmlandSprites: Sprite[] = [];
   private readonly wheatSprites: Sprite[] = [];
-  private readonly outdoorTorchPositions: { x: number; y: number }[] = [];
   private readonly lightSources: LightSource[] = [];
+  private waterAnimAccumMs = 0;
+  private waterFrameIndex = 0;
+  private readonly chunkCache = new Map<
+    string,
+    {
+      cx: number;
+      cy: number;
+      key: string;
+      terrainContainer: Container;
+      cliffBevelGraphics: Graphics;
+      winterSnowGraphics: Graphics;
+      torchMeltGraphics: Graphics;
+      floorContainer: Container;
+      farmlandEdgeGraphics: Graphics;
+      snowContainer: Container;
+      autumnContainer: Container;
+      fogGraphics: Graphics;
+      ySprites: Sprite[];
+      grassSprites: Sprite[];
+      waterSprites: Sprite[];
+      farmlandSprites: Sprite[];
+      wheatSprites: Sprite[];
+      treeCanopies: Sprite[];
+      occludables: OccludableTarget[];
+      lightSources: LightSource[];
+      revisionBuilt: number;
+      attached: boolean;
+    }
+  >();
+  private lastViewportChunkRange = '';
+  private lastFogRevision = -1;
+  private activeWorldBounds = { minX: 0, minY: 0, width: GRID_WIDTH * TILE_SIZE, height: GRID_HEIGHT * TILE_SIZE };
   private readonly particles: WorkParticle[] = [];
   private readonly weatherPool: WeatherParticle[] = Array.from({ length: WEATHER_POOL_SIZE }, () => ({
     active: false,
@@ -256,20 +297,19 @@ export class ColonyRenderer {
       this.weatherParticleGraphics,
       this.lightmapSprite,
       this.warmGlowSprite,
+      this.fogLayer,
       this.gridOverlayGraphics,
       this.uiOverlayLayer
     );
     app.stage.addChild(this.worldContainer);
 
-    this.buildTerrainSprites();
-    this.rebuildFloorAndObjects();
-    this.syncVillagerEntities();
-    this.buildMerchantNpc();
-    this.drawGridOverlay();
-    this.gridOverlayGraphics.visible = initialGridVisible;
-
     this.camera = new CameraController(this.worldContainer, app.canvas);
     this.camera.centerOnTile(28, 31, this.hostElement.clientWidth, this.hostElement.clientHeight);
+
+    this.syncVisibleChunks(0, 0);
+    this.syncVillagerEntities();
+    this.buildMerchantNpc();
+    this.gridOverlayGraphics.visible = initialGridVisible;
 
     app.canvas.addEventListener('pointerdown', this.onPointerDownBound);
     app.canvas.addEventListener('pointermove', this.onPointerMoveBound);
@@ -279,10 +319,7 @@ export class ColonyRenderer {
     app.ticker.add((ticker) => {
       this.engine.step(ticker.deltaMS);
       const snap = this.engine.getSnapshot();
-      if (snap.gridRevision !== this.lastGridRevision) {
-        this.lastGridRevision = snap.gridRevision;
-        this.rebuildFloorAndObjects();
-      }
+      this.syncVisibleChunks(snap.gridRevision, snap.fogRevision);
       this.elapsedRenderMs += ticker.deltaMS;
       this.syncVillagerEntities();
       this.syncVillagersAndOcclusion(ticker.deltaMS, snap.tick);
@@ -291,6 +328,7 @@ export class ColonyRenderer {
       this.syncGhostPreview();
       this.updateParticles(ticker.deltaMS, snap.isNight, snap.season);
       this.updateSeasonalVisuals(snap.season, snap.nextSeason, snap.seasonTransition);
+      this.updateWaterAnimation(ticker.deltaMS, snap.season);
       this.updateWeatherParticles(ticker.deltaMS, snap.season, snap.weather, snap.isNight);
       this.updateDayNightLighting(snap.timeOfDay, snap.weather);
     });
@@ -459,6 +497,29 @@ export class ColonyRenderer {
     };
   }
 
+  public centerOnTile(tileX: number, tileY: number): void {
+    this.camera?.centerOnTile(
+      tileX,
+      tileY,
+      this.hostElement.clientWidth,
+      this.hostElement.clientHeight
+    );
+  }
+
+  public getViewportTileBounds(): { minX: number; minY: number; maxX: number; maxY: number } {
+    if (!this.camera) return { minX: 0, minY: 0, maxX: 60, maxY: 60 };
+    const b = this.camera.getViewportWorldBounds(
+      this.hostElement.clientWidth,
+      this.hostElement.clientHeight
+    );
+    return {
+      minX: b.minX / TILE_SIZE,
+      minY: b.minY / TILE_SIZE,
+      maxX: b.maxX / TILE_SIZE,
+      maxY: b.maxY / TILE_SIZE,
+    };
+  }
+
   private updateParticles(deltaMS: number, isNight: boolean, season: SeasonType): void {
     const isSimRunning = this.engine.getSpeed() > 0;
     if (isSimRunning) {
@@ -575,24 +636,7 @@ export class ColonyRenderer {
     this.seasonalSnowLayer.alpha = snowAlpha;
     this.seasonalAutumnLayer.alpha = autumnAlpha;
     this.torchMeltGraphics.alpha = snowAlpha;
-
-    this.winterSnowOverlay.clear();
-    if (snowAlpha > 0.05) {
-      const a = Math.min(0.85, snowAlpha * 0.9);
-      for (const tile of this.engine.grid.getAllTiles()) {
-        if (tile.structure !== 'none') continue;
-        const h = tileHash(tile.x, tile.y);
-        if (tile.terrain === 'stone' && h < 30) {
-          this.winterSnowOverlay
-            .rect(tile.x * TILE_SIZE + (h % 12), tile.y * TILE_SIZE + ((h >> 2) % 12), 2, 1)
-            .fill({ color: 0xe3ebf2, alpha: a });
-        } else if (tile.terrain === 'grass' && h < 22) {
-          this.winterSnowOverlay
-            .rect(tile.x * TILE_SIZE + (h % 13), tile.y * TILE_SIZE + ((h >> 1) % 13), 2, 2)
-            .fill({ color: 0xe3ebf2, alpha: a });
-        }
-      }
-    }
+    this.winterSnowOverlay.alpha = snowAlpha > 0.05 ? Math.min(0.85, snowAlpha * 0.9) : 0;
   }
 
   private updateWeatherParticles(
@@ -710,6 +754,17 @@ export class ColonyRenderer {
     ctx.fillStyle = `rgba(24, 32, 61, ${darkness.toFixed(3)})`;
     ctx.fillRect(0, 0, w, h);
 
+    const { minX, minY, width: worldW, height: worldH } = this.activeWorldBounds;
+    this.lightmapSprite.position.set(minX, minY);
+    this.lightmapSprite.width = worldW;
+    this.lightmapSprite.height = worldH;
+    this.warmGlowSprite.position.set(minX, minY);
+    this.warmGlowSprite.width = worldW;
+    this.warmGlowSprite.height = worldH;
+
+    const scaleX = w / Math.max(1, worldW);
+    const scaleY = h / Math.max(1, worldH);
+
     // 2. Punch soft radial gradients out of lightmap using destination-out
     ctx.globalCompositeOperation = 'destination-out';
     const glowCtx = this.warmGlowCtx;
@@ -724,9 +779,9 @@ export class ColonyRenderer {
         1 +
         Math.sin(this.elapsedRenderMs * 0.008 + light.phase) * 0.035 +
         Math.sin(this.elapsedRenderMs * 0.023 + light.phase * 2.1) * 0.015;
-      const lx = light.x / 2;
-      const ly = light.y / 2;
-      const r = (light.radius / 2) * flicker;
+      const lx = (light.x - minX) * scaleX;
+      const ly = (light.y - minY) * scaleY;
+      const r = light.radius * scaleX * flicker;
 
       const punch = ctx.createRadialGradient(lx, ly, 0, lx, ly, r);
       punch.addColorStop(0, 'rgba(0, 0, 0, 1)');
@@ -754,67 +809,344 @@ export class ColonyRenderer {
     this.warmGlowTexture.source.update();
   }
 
-  private buildTerrainSprites(): void {
-    if (!this.textures) return;
-    this.terrainLayer.removeChildren();
-    this.cliffBevelGraphics.clear();
-    this.grassSprites.length = 0;
-    for (const tile of this.engine.grid.getAllTiles()) {
-      this.addTerrainSprite(tile);
-    }
-  }
+  private syncVisibleChunks(gridRevision: number, fogRevision: number): void {
+    if (!this.textures || !this.camera) return;
 
-  private rebuildFloorAndObjects(): void {
-    if (!this.textures) return;
-
-    this.floorLayer.removeChildren();
-    this.farmlandEdgeGraphics.clear();
-    this.seasonalSnowLayer.removeChildren();
-    this.seasonalAutumnLayer.removeChildren();
-    this.torchMeltGraphics.clear();
-    this.farmlandSprites.length = 0;
-    this.wheatSprites.length = 0;
-    this.outdoorTorchPositions.length = 0;
-
-    const keepSprites = new Set<Sprite>(
-      Array.from(this.villagerVisuals.values()).map((v) => v.sprite)
+    const bounds = this.camera.getViewportWorldBounds(
+      this.hostElement.clientWidth,
+      this.hostElement.clientHeight
     );
-    if (this.merchantVehicleSprite) keepSprites.add(this.merchantVehicleSprite);
-    if (this.merchantSnowSprite) keepSprites.add(this.merchantSnowSprite);
-    if (this.merchantAutumnSprite) keepSprites.add(this.merchantAutumnSprite);
-    if (this.merchantSprite) keepSprites.add(this.merchantSprite);
-    for (let i = this.ySortedLayer.children.length - 1; i >= 0; i--) {
-      const child = this.ySortedLayer.children[i];
-      if (!keepSprites.has(child as Sprite)) {
-        this.ySortedLayer.removeChildAt(i);
+    const chunkPx = CHUNK_SIZE * TILE_SIZE;
+    const minCx = Math.max(MIN_CHUNK_COORD, Math.floor(bounds.minX / chunkPx) - 1);
+    const maxCx = Math.min(MAX_CHUNK_COORD, Math.floor(bounds.maxX / chunkPx) + 1);
+    const minCy = Math.max(MIN_CHUNK_COORD, Math.floor(bounds.minY / chunkPx) - 1);
+    const maxCy = Math.min(MAX_CHUNK_COORD, Math.floor(bounds.maxY / chunkPx) + 1);
+
+    const rangeKey = `${minCx},${maxCx},${minCy},${maxCy}`;
+    const revisionChanged = gridRevision !== this.lastGridRevision;
+    const fogChanged = fogRevision !== this.lastFogRevision;
+    if (rangeKey === this.lastViewportChunkRange && !revisionChanged) {
+      if (fogChanged) {
+        this.lastFogRevision = fogRevision;
+        this.redrawVisibleFog(minCx, maxCx, minCy, maxCy);
+      }
+      return;
+    }
+
+    this.lastViewportChunkRange = rangeKey;
+    this.lastGridRevision = gridRevision;
+    this.lastFogRevision = fogRevision;
+
+    this.activeWorldBounds = {
+      minX: minCx * chunkPx,
+      minY: minCy * chunkPx,
+      width: (maxCx - minCx + 1) * chunkPx,
+      height: (maxCy - minCy + 1) * chunkPx,
+    };
+
+    const visibleKeys = new Set<string>();
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        visibleKeys.add(chunkKey(cx, cy));
       }
     }
-    this.occludables.length = 0;
+
+    // 1. Detach chunks that moved outside viewport
+    for (const [key, entry] of this.chunkCache.entries()) {
+      if (!visibleKeys.has(key) && entry.attached) {
+        this.detachChunkEntry(entry);
+      }
+    }
+
+    // 2. Evict oldest detached chunks if cache exceeds 64
+    if (this.chunkCache.size > 64) {
+      for (const [key, entry] of this.chunkCache.entries()) {
+        if (!entry.attached) {
+          this.destroyChunkEntry(entry);
+          this.chunkCache.delete(key);
+          if (this.chunkCache.size <= 64) break;
+        }
+      }
+    }
+
+    // 3. Build or attach visible chunks
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const key = chunkKey(cx, cy);
+        const existing = this.chunkCache.get(key);
+        const needsRebuild = !existing || (revisionChanged && existing.revisionBuilt !== gridRevision);
+        if (needsRebuild) {
+          if (existing) {
+            if (existing.attached) this.detachChunkEntry(existing);
+            this.destroyChunkEntry(existing);
+          }
+          const built = this.buildChunkEntry(cx, cy, key, gridRevision);
+          if (built) {
+            this.chunkCache.set(key, built);
+            this.attachChunkEntry(built);
+          }
+        } else if (!existing.attached) {
+          this.attachChunkEntry(existing);
+        }
+      }
+    }
+
+    // 4. Rebuild active lists ONLY from visible chunks
+    this.grassSprites.length = 0;
+    this.waterSprites.length = 0;
+    this.farmlandSprites.length = 0;
+    this.wheatSprites.length = 0;
     this.treeCanopies.length = 0;
+    this.occludables.length = 0;
     this.lightSources.length = 0;
 
-    for (const tile of this.engine.grid.getAllTiles()) {
-      this.addFloorSprite(tile);
-      this.addYSortedObjects(tile);
-      this.addSeasonalTileOverlays(tile);
+    for (const key of visibleKeys) {
+      const entry = this.chunkCache.get(key);
+      if (!entry || !entry.attached) continue;
+      this.grassSprites.push(...entry.grassSprites);
+      this.waterSprites.push(...entry.waterSprites);
+      this.farmlandSprites.push(...entry.farmlandSprites);
+      this.wheatSprites.push(...entry.wheatSprites);
+      this.treeCanopies.push(...entry.treeCanopies);
+      this.occludables.push(...entry.occludables);
+      this.lightSources.push(...entry.lightSources);
     }
 
-    for (const t of this.outdoorTorchPositions) {
-      this.torchMeltGraphics.circle(t.x, t.y, 18).fill({ color: 0x6e8c36, alpha: 0.75 });
-      this.torchMeltGraphics.circle(t.x, t.y, 10).fill({ color: 0x6b4c2c, alpha: 0.75 });
-    }
-
-    // Workbench is an interaction prop: never fades (isOccluder = false)
-    const wbBaseX = 30 * TILE_SIZE;
-    const wbBaseY = 29 * TILE_SIZE;
-    const workbench = new Sprite(this.textures.workbench);
-    workbench.anchor.set(0, 1);
-    workbench.position.set(wbBaseX, wbBaseY);
-    workbench.zIndex = wbBaseY;
-    this.ySortedLayer.addChild(workbench);
+    this.drawGridOverlayForRange(minCx, maxCx, minCy, maxCy);
+    this.redrawVisibleFog(minCx, maxCx, minCy, maxCy);
   }
 
-  private addSeasonalTileOverlays(tile: TileCell): void {
+  private redrawVisibleFog(minCx: number, maxCx: number, minCy: number, maxCy: number): void {
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const entry = this.chunkCache.get(chunkKey(cx, cy));
+        if (!entry) continue;
+        const g = entry.fogGraphics;
+        g.clear();
+        if (this.engine.fogSystem.allRevealed) continue;
+
+        const baseX = cx * CHUNK_SIZE;
+        const baseY = cy * CHUNK_SIZE;
+        for (let ly = 0; ly < CHUNK_SIZE; ly++) {
+          const wy = baseY + ly;
+          for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+            const wx = baseX + lx;
+            if (this.engine.fogSystem.isExplored(wx, wy)) continue;
+
+            const px = wx * TILE_SIZE;
+            const py = wy * TILE_SIZE;
+            const adjExplored =
+              this.engine.fogSystem.isExplored(wx, wy - 1) ||
+              this.engine.fogSystem.isExplored(wx + 1, wy) ||
+              this.engine.fogSystem.isExplored(wx, wy + 1) ||
+              this.engine.fogSystem.isExplored(wx - 1, wy);
+
+            g.rect(px, py, TILE_SIZE, TILE_SIZE).fill({
+              color: 0x362a22,
+              alpha: adjExplored ? 0.55 : 0.98,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  private attachChunkEntry(entry: {
+    terrainContainer: Container;
+    cliffBevelGraphics: Graphics;
+    winterSnowGraphics: Graphics;
+    torchMeltGraphics: Graphics;
+    floorContainer: Container;
+    farmlandEdgeGraphics: Graphics;
+    snowContainer: Container;
+    autumnContainer: Container;
+    fogGraphics: Graphics;
+    ySprites: Sprite[];
+    attached: boolean;
+  }): void {
+    if (entry.attached) return;
+    this.terrainLayer.addChild(entry.terrainContainer);
+    this.cliffBevelGraphics.addChild(entry.cliffBevelGraphics);
+    this.winterSnowOverlay.addChild(entry.winterSnowGraphics);
+    this.torchMeltGraphics.addChild(entry.torchMeltGraphics);
+    this.floorLayer.addChild(entry.floorContainer);
+    this.farmlandEdgeGraphics.addChild(entry.farmlandEdgeGraphics);
+    this.seasonalSnowLayer.addChild(entry.snowContainer);
+    this.seasonalAutumnLayer.addChild(entry.autumnContainer);
+    this.fogLayer.addChild(entry.fogGraphics);
+    for (const sp of entry.ySprites) {
+      this.ySortedLayer.addChild(sp);
+    }
+    entry.attached = true;
+  }
+
+  private detachChunkEntry(entry: {
+    terrainContainer: Container;
+    cliffBevelGraphics: Graphics;
+    winterSnowGraphics: Graphics;
+    torchMeltGraphics: Graphics;
+    floorContainer: Container;
+    farmlandEdgeGraphics: Graphics;
+    snowContainer: Container;
+    autumnContainer: Container;
+    fogGraphics: Graphics;
+    ySprites: Sprite[];
+    attached: boolean;
+  }): void {
+    if (!entry.attached) return;
+    entry.terrainContainer.removeFromParent();
+    entry.cliffBevelGraphics.removeFromParent();
+    entry.winterSnowGraphics.removeFromParent();
+    entry.torchMeltGraphics.removeFromParent();
+    entry.floorContainer.removeFromParent();
+    entry.farmlandEdgeGraphics.removeFromParent();
+    entry.snowContainer.removeFromParent();
+    entry.autumnContainer.removeFromParent();
+    entry.fogGraphics.removeFromParent();
+    for (const sp of entry.ySprites) {
+      sp.removeFromParent();
+    }
+    entry.attached = false;
+  }
+
+  private destroyChunkEntry(entry: {
+    terrainContainer: Container;
+    cliffBevelGraphics: Graphics;
+    winterSnowGraphics: Graphics;
+    torchMeltGraphics: Graphics;
+    floorContainer: Container;
+    farmlandEdgeGraphics: Graphics;
+    snowContainer: Container;
+    autumnContainer: Container;
+    fogGraphics: Graphics;
+    ySprites: Sprite[];
+  }): void {
+    entry.terrainContainer.destroy({ children: true });
+    entry.cliffBevelGraphics.destroy();
+    entry.winterSnowGraphics.destroy();
+    entry.torchMeltGraphics.destroy();
+    entry.floorContainer.destroy({ children: true });
+    entry.farmlandEdgeGraphics.destroy();
+    entry.snowContainer.destroy({ children: true });
+    entry.autumnContainer.destroy({ children: true });
+    entry.fogGraphics.destroy();
+    for (const sp of entry.ySprites) {
+      sp.destroy();
+    }
+  }
+
+  private buildChunkEntry(cx: number, cy: number, key: string, revisionBuilt: number) {
+    if (!this.textures) return null;
+    const chunk = this.engine.grid.chunkSystem.getOrCreateChunk(cx, cy);
+    if (!chunk) return null;
+
+    const terrainContainer = new Container();
+    const cliffBevelGraphics = new Graphics();
+    const winterSnowGraphics = new Graphics();
+    const torchMeltGraphics = new Graphics();
+    const floorContainer = new Container();
+    const farmlandEdgeGraphics = new Graphics();
+    const snowContainer = new Container();
+    const autumnContainer = new Container();
+    const fogGraphics = new Graphics();
+    const ySprites: Sprite[] = [];
+    const grassSprites: Sprite[] = [];
+    const waterSprites: Sprite[] = [];
+    const farmlandSprites: Sprite[] = [];
+    const wheatSprites: Sprite[] = [];
+    const treeCanopies: Sprite[] = [];
+    const occludables: OccludableTarget[] = [];
+    const lightSources: LightSource[] = [];
+
+    for (const tile of chunk.cells) {
+      this.populateTerrainIntoChunk(
+        tile,
+        terrainContainer,
+        cliffBevelGraphics,
+        winterSnowGraphics,
+        grassSprites,
+        waterSprites
+      );
+      this.populateFloorIntoChunk(tile, floorContainer, farmlandEdgeGraphics, farmlandSprites);
+      this.populateObjectsIntoChunk(
+        tile,
+        ySprites,
+        wheatSprites,
+        treeCanopies,
+        occludables,
+        lightSources,
+        torchMeltGraphics
+      );
+      this.populateSeasonalIntoChunk(tile, snowContainer, autumnContainer);
+    }
+
+    // Workbench at (30, 29) inside starter chunk (1, 1)
+    if (cx === 1 && cy === 1) {
+      const wbBaseX = 30 * TILE_SIZE;
+      const wbBaseY = 29 * TILE_SIZE;
+      const workbench = new Sprite(this.textures.workbench);
+      workbench.anchor.set(0, 1);
+      workbench.position.set(wbBaseX, wbBaseY);
+      workbench.zIndex = wbBaseY;
+      ySprites.push(workbench);
+    }
+
+    return {
+      cx,
+      cy,
+      key,
+      terrainContainer,
+      cliffBevelGraphics,
+      winterSnowGraphics,
+      torchMeltGraphics,
+      floorContainer,
+      farmlandEdgeGraphics,
+      snowContainer,
+      autumnContainer,
+      fogGraphics,
+      ySprites,
+      grassSprites,
+      waterSprites,
+      farmlandSprites,
+      wheatSprites,
+      treeCanopies,
+      occludables,
+      lightSources,
+      revisionBuilt,
+      attached: false,
+    };
+  }
+
+  private drawGridOverlayForRange(
+    minCx: number,
+    maxCx: number,
+    minCy: number,
+    maxCy: number
+  ): void {
+    const minTileX = minCx * CHUNK_SIZE;
+    const maxTileX = (maxCx + 1) * CHUNK_SIZE;
+    const minTileY = minCy * CHUNK_SIZE;
+    const maxTileY = (maxCy + 1) * CHUNK_SIZE;
+    const minPxX = minTileX * TILE_SIZE;
+    const maxPxX = maxTileX * TILE_SIZE;
+    const minPxY = minTileY * TILE_SIZE;
+    const maxPxY = maxTileY * TILE_SIZE;
+
+    this.gridOverlayGraphics.clear();
+    for (let x = minTileX; x <= maxTileX; x++) {
+      this.gridOverlayGraphics.moveTo(x * TILE_SIZE, minPxY).lineTo(x * TILE_SIZE, maxPxY);
+    }
+    for (let y = minTileY; y <= maxTileY; y++) {
+      this.gridOverlayGraphics.moveTo(minPxX, y * TILE_SIZE).lineTo(maxPxX, y * TILE_SIZE);
+    }
+    this.gridOverlayGraphics.stroke({ width: 1, color: 0x1e293b, alpha: 0.25 });
+  }
+
+  private populateSeasonalIntoChunk(
+    tile: TileCell,
+    snowContainer: Container,
+    autumnContainer: Container
+  ): void {
     if (!this.textures) return;
     const basePx = tile.x * TILE_SIZE;
     const basePy = (tile.y + 1) * TILE_SIZE;
@@ -825,38 +1157,77 @@ export class ColonyRenderer {
     ) {
       const cliffSnow = new Sprite(this.textures.seasonal.snowCapCliff);
       cliffSnow.position.set(basePx, tile.y * TILE_SIZE);
-      this.seasonalSnowLayer.addChild(cliffSnow);
+      snowContainer.addChild(cliffSnow);
     }
 
     if (tile.structure === 'wall_wood') {
       const snowWall = new Sprite(this.textures.seasonal.snowCapWall);
       snowWall.anchor.set(0, 1);
       snowWall.position.set(basePx, basePy);
-      this.seasonalSnowLayer.addChild(snowWall);
+      snowContainer.addChild(snowWall);
 
       const autumnWall = new Sprite(this.textures.seasonal.autumnLeavesWall);
       autumnWall.anchor.set(0, 1);
       autumnWall.position.set(basePx, basePy);
-      this.seasonalAutumnLayer.addChild(autumnWall);
+      autumnContainer.addChild(autumnWall);
     } else if (tile.structure === 'door_wood') {
       const snowDoor = new Sprite(this.textures.seasonal.snowCapDoor);
       snowDoor.anchor.set(0, 1);
       snowDoor.position.set(basePx, basePy);
-      this.seasonalSnowLayer.addChild(snowDoor);
+      snowContainer.addChild(snowDoor);
     }
 
     if (tile.resource === 'ore_deposit') {
       const snowOre = new Sprite(this.textures.seasonal.snowCapOre);
       snowOre.anchor.set(0.5, 0.85);
       snowOre.position.set(basePx + TILE_SIZE / 2, basePy);
-      this.seasonalSnowLayer.addChild(snowOre);
+      snowContainer.addChild(snowOre);
     }
 
     if (tile.resource === 'wheat') {
       const snowWheat = new Sprite(this.textures.seasonal.snowCapWheat);
       snowWheat.anchor.set(0.5, 1);
       snowWheat.position.set(basePx + TILE_SIZE / 2, basePy);
-      this.seasonalSnowLayer.addChild(snowWheat);
+      snowContainer.addChild(snowWheat);
+    }
+
+    if (tile.structure === 'road_stone') {
+      const snowRoad = new Sprite(this.textures.seasonal.snowCapRoad);
+      snowRoad.position.set(basePx, tile.y * TILE_SIZE);
+      snowContainer.addChild(snowRoad);
+    } else if (tile.structure === 'bridge_wood') {
+      const snowBridge = new Sprite(this.textures.seasonal.snowCapBridge);
+      snowBridge.position.set(basePx, tile.y * TILE_SIZE);
+      snowContainer.addChild(snowBridge);
+    }
+
+    if (tile.resource === 'berry_bush' || tile.resource === 'berry_bush_empty') {
+      const snowBerry = new Sprite(this.textures.seasonal.snowCapBerry);
+      snowBerry.anchor.set(0.5, 1);
+      snowBerry.position.set(basePx + TILE_SIZE / 2, basePy);
+      snowContainer.addChild(snowBerry);
+    } else if (tile.resource === 'ancient_ruin') {
+      const snowRuin = new Sprite(this.textures.seasonal.snowCapRuin);
+      snowRuin.anchor.set(0.5, 0.85);
+      snowRuin.position.set(basePx + TILE_SIZE / 2, basePy);
+      snowContainer.addChild(snowRuin);
+
+      const autumnRuin = new Sprite(this.textures.seasonal.autumnLeavesRuin);
+      autumnRuin.anchor.set(0.5, 0.85);
+      autumnRuin.position.set(basePx + TILE_SIZE / 2, basePy);
+      autumnContainer.addChild(autumnRuin);
+    }
+
+    if (tile.prop === 'watchtower') {
+      const snowTower = new Sprite(this.textures.seasonal.snowCapWatchtower);
+      snowTower.anchor.set(0.5, 1);
+      snowTower.position.set(basePx + TILE_SIZE / 2, basePy);
+      snowContainer.addChild(snowTower);
+
+      const autumnTower = new Sprite(this.textures.seasonal.autumnLeavesWatchtower);
+      autumnTower.anchor.set(0.5, 1);
+      autumnTower.position.set(basePx + TILE_SIZE / 2, basePy);
+      autumnContainer.addChild(autumnTower);
     }
 
     if (
@@ -876,24 +1247,85 @@ export class ColonyRenderer {
       const snowProp = new Sprite(snowTex);
       snowProp.anchor.set(0, 1);
       snowProp.position.set(basePx, basePy);
-      this.seasonalSnowLayer.addChild(snowProp);
+      snowContainer.addChild(snowProp);
 
       const autumnProp = new Sprite(this.textures.seasonal.autumnLeavesGround);
       autumnProp.anchor.set(0, 1);
       autumnProp.position.set(basePx, basePy);
-      this.seasonalAutumnLayer.addChild(autumnProp);
+      autumnContainer.addChild(autumnProp);
     }
   }
 
-  private addTerrainSprite(tile: TileCell): void {
+  private updateWaterAnimation(deltaMS: number, season: SeasonType): void {
+    if (!this.textures || this.waterSprites.length === 0) return;
+    if (season === 'WINTER') {
+      for (const ws of this.waterSprites) {
+        if (ws.texture !== this.textures.frozenWater) {
+          ws.texture = this.textures.frozenWater;
+        }
+      }
+      return;
+    }
+
+    this.waterAnimAccumMs += deltaMS;
+    if (this.waterAnimAccumMs >= 380) {
+      this.waterAnimAccumMs = 0;
+      this.waterFrameIndex = (this.waterFrameIndex + 1) % 3;
+    }
+    const targetTex = this.textures.waterFrames[this.waterFrameIndex];
+    for (const ws of this.waterSprites) {
+      if (ws.texture !== targetTex) {
+        ws.texture = targetTex;
+      }
+    }
+  }
+
+  private populateTerrainIntoChunk(
+    tile: TileCell,
+    terrainContainer: Container,
+    cliffBevelGraphics: Graphics,
+    winterSnowGraphics: Graphics,
+    grassSprites: Sprite[],
+    waterSprites: Sprite[]
+  ): void {
     if (!this.textures) return;
     const px = tile.x * TILE_SIZE;
     const py = tile.y * TILE_SIZE;
 
+    const h = tileHash(tile.x, tile.y);
+    if (tile.structure === 'none') {
+      if (tile.terrain === 'stone' && h < 30) {
+        winterSnowGraphics
+          .rect(px + (h % 12), py + ((h >> 2) % 12), 2, 1)
+          .fill({ color: 0xe3ebf2, alpha: 1 });
+      } else if (tile.terrain === 'grass' && h < 22) {
+        winterSnowGraphics
+          .rect(px + (h % 13), py + ((h >> 1) % 13), 2, 2)
+          .fill({ color: 0xe3ebf2, alpha: 1 });
+      }
+    }
+
+    if (tile.terrain === 'water') {
+      const water = new Sprite(this.textures.waterFrames[this.waterFrameIndex]);
+      water.position.set(px, py);
+      terrainContainer.addChild(water);
+      waterSprites.push(water);
+
+      const nLand = this.engine.grid.getTile(tile.x, tile.y - 1)?.terrain !== 'water';
+      const sLand = this.engine.grid.getTile(tile.x, tile.y + 1)?.terrain !== 'water';
+      const wLand = this.engine.grid.getTile(tile.x - 1, tile.y)?.terrain !== 'water';
+      const eLand = this.engine.grid.getTile(tile.x + 1, tile.y)?.terrain !== 'water';
+      if (nLand) cliffBevelGraphics.rect(px, py, TILE_SIZE, 2).fill(0x8c8062);
+      if (sLand) cliffBevelGraphics.rect(px, py + TILE_SIZE - 2, TILE_SIZE, 2).fill(0x6e5e46);
+      if (wLand) cliffBevelGraphics.rect(px, py, 2, TILE_SIZE).fill(0x8c8062);
+      if (eLand) cliffBevelGraphics.rect(px + TILE_SIZE - 2, py, 2, TILE_SIZE).fill(0x6e5e46);
+      return;
+    }
+
     if (tile.terrain === 'stone') {
       const sprite = new Sprite(this.textures.stoneTop);
       sprite.position.set(px, py);
-      this.terrainLayer.addChild(sprite);
+      terrainContainer.addChild(sprite);
 
       const nGrass = this.engine.grid.getTile(tile.x, tile.y - 1)?.terrain !== 'stone';
       const sGrass = this.engine.grid.getTile(tile.x, tile.y + 1)?.terrain !== 'stone';
@@ -901,60 +1333,73 @@ export class ColonyRenderer {
       const eGrass = this.engine.grid.getTile(tile.x + 1, tile.y)?.terrain !== 'stone';
 
       if (nGrass) {
-        this.cliffBevelGraphics.rect(px, py, TILE_SIZE, 2).fill(0x8c8982);
-        this.cliffBevelGraphics.rect(px + 2, py, 4, 1).fill(0x3f3d3a);
-        this.cliffBevelGraphics.rect(px + 9, py, 5, 1).fill(0x3f3d3a);
+        cliffBevelGraphics.rect(px, py, TILE_SIZE, 2).fill(0x8c8982);
+        cliffBevelGraphics.rect(px + 2, py, 4, 1).fill(0x3f3d3a);
+        cliffBevelGraphics.rect(px + 9, py, 5, 1).fill(0x3f3d3a);
       }
       if (wGrass) {
-        this.cliffBevelGraphics.rect(px, py, 2, TILE_SIZE).fill(0x8c8982);
-        this.cliffBevelGraphics.rect(px, py + 1, 1, 6).fill(0x3f3d3a);
-        this.cliffBevelGraphics.rect(px, py + 10, 1, 5).fill(0x3f3d3a);
+        cliffBevelGraphics.rect(px, py, 2, TILE_SIZE).fill(0x8c8982);
+        cliffBevelGraphics.rect(px, py + 1, 1, 6).fill(0x3f3d3a);
+        cliffBevelGraphics.rect(px, py + 10, 1, 5).fill(0x3f3d3a);
       }
       if (eGrass) {
-        this.cliffBevelGraphics.rect(px + TILE_SIZE - 2, py, 2, TILE_SIZE).fill(0x63605c);
-        this.cliffBevelGraphics.rect(px + TILE_SIZE - 1, py + 2, 1, 5).fill(0x3f3d3a);
-        this.cliffBevelGraphics.rect(px + TILE_SIZE - 1, py + 9, 1, 6).fill(0x3f3d3a);
+        cliffBevelGraphics.rect(px + TILE_SIZE - 2, py, 2, TILE_SIZE).fill(0x63605c);
+        cliffBevelGraphics.rect(px + TILE_SIZE - 1, py + 2, 1, 5).fill(0x3f3d3a);
+        cliffBevelGraphics.rect(px + TILE_SIZE - 1, py + 9, 1, 6).fill(0x3f3d3a);
       }
       if (sGrass) {
         const cliff = new Sprite(this.textures.stoneCliffFront);
         cliff.position.set(px, py + TILE_SIZE - 3);
-        this.terrainLayer.addChild(cliff);
+        terrainContainer.addChild(cliff);
       }
       return;
     }
 
     const baseSprite = new Sprite(this.textures.grassBase[0]);
     baseSprite.position.set(px, py);
-    this.terrainLayer.addChild(baseSprite);
-    this.grassSprites.push(baseSprite);
+    terrainContainer.addChild(baseSprite);
+    grassSprites.push(baseSprite);
 
     const c = clusterNoise(tile.x, tile.y);
-    const h = tileHash(tile.x, tile.y);
     if (c < 0.36 && h < 35) {
-      this.cliffBevelGraphics.ellipse(px + 8, py + 8, 12, 9).fill(0x79a240);
+      cliffBevelGraphics.ellipse(px + 8, py + 8, 12, 9).fill(0x79a240);
     } else if (c > 0.64 && h < 35) {
-      this.cliffBevelGraphics.ellipse(px + 8, py + 8, 12, 9).fill(0x83ad48);
+      cliffBevelGraphics.ellipse(px + 8, py + 8, 12, 9).fill(0x83ad48);
     }
     if (c > 0.52 && h < 22) {
       const detail = new Sprite(this.textures.grassDetail[h % this.textures.grassDetail.length]);
       detail.position.set(px, py);
-      this.terrainLayer.addChild(detail);
+      terrainContainer.addChild(detail);
     }
   }
 
-  private addFloorSprite(tile: TileCell): void {
+  private populateFloorIntoChunk(
+    tile: TileCell,
+    floorContainer: Container,
+    farmlandEdgeGraphics: Graphics,
+    farmlandSprites: Sprite[]
+  ): void {
     if (!this.textures) return;
     if (tile.structure === 'floor_wood') {
       const sprite = new Sprite(this.textures.floorWood);
       sprite.position.set(tile.x * TILE_SIZE, tile.y * TILE_SIZE);
-      this.floorLayer.addChild(sprite);
+      floorContainer.addChild(sprite);
+    } else if (tile.structure === 'road_stone') {
+      const mask = this.engine.grid.getRoadMask(tile.x, tile.y);
+      const sprite = new Sprite(this.textures.roads[mask]);
+      sprite.position.set(tile.x * TILE_SIZE, tile.y * TILE_SIZE);
+      floorContainer.addChild(sprite);
+    } else if (tile.structure === 'bridge_wood') {
+      const sprite = new Sprite(this.textures.bridgeWood);
+      sprite.position.set(tile.x * TILE_SIZE, tile.y * TILE_SIZE);
+      floorContainer.addChild(sprite);
     } else if (tile.structure === 'farmland') {
       const px = tile.x * TILE_SIZE;
       const py = tile.y * TILE_SIZE;
       const sprite = new Sprite(this.textures.farmland);
       sprite.position.set(px, py);
-      this.floorLayer.addChild(sprite);
-      this.farmlandSprites.push(sprite);
+      floorContainer.addChild(sprite);
+      farmlandSprites.push(sprite);
 
       const nFarm = this.engine.grid.getTile(tile.x, tile.y - 1)?.structure === 'farmland';
       const sFarm = this.engine.grid.getTile(tile.x, tile.y + 1)?.structure === 'farmland';
@@ -962,29 +1407,37 @@ export class ColonyRenderer {
       const eFarm = this.engine.grid.getTile(tile.x + 1, tile.y)?.structure === 'farmland';
 
       if (!nFarm) {
-        this.farmlandEdgeGraphics.rect(px + 2, py - 2, 4, 2).fill(0x6e4d2e);
-        this.farmlandEdgeGraphics.rect(px + 8, py - 1, 6, 1).fill(0x634427);
-        this.farmlandEdgeGraphics.rect(px + 3, py - 1, 2, 1).fill(0x785534);
+        farmlandEdgeGraphics.rect(px + 2, py - 2, 4, 2).fill(0x6e4d2e);
+        farmlandEdgeGraphics.rect(px + 8, py - 1, 6, 1).fill(0x634427);
+        farmlandEdgeGraphics.rect(px + 3, py - 1, 2, 1).fill(0x785534);
       }
       if (!sFarm) {
-        this.farmlandEdgeGraphics.rect(px + 1, py + TILE_SIZE, 5, 2).fill(0x50341c);
-        this.farmlandEdgeGraphics.rect(px + 8, py + TILE_SIZE, 6, 1).fill(0x634427);
-        this.farmlandEdgeGraphics
+        farmlandEdgeGraphics.rect(px + 1, py + TILE_SIZE, 5, 2).fill(0x50341c);
+        farmlandEdgeGraphics.rect(px + 8, py + TILE_SIZE, 6, 1).fill(0x634427);
+        farmlandEdgeGraphics
           .rect(px + 2, py + TILE_SIZE + 2, 4, 1)
           .fill({ color: 0x2a1e17, alpha: 0.28 });
       }
       if (!wFarm) {
-        this.farmlandEdgeGraphics.rect(px - 2, py + 2, 2, 5).fill(0x6e4d2e);
-        this.farmlandEdgeGraphics.rect(px - 1, py + 9, 1, 4).fill(0x634427);
+        farmlandEdgeGraphics.rect(px - 2, py + 2, 2, 5).fill(0x6e4d2e);
+        farmlandEdgeGraphics.rect(px - 1, py + 9, 1, 4).fill(0x634427);
       }
       if (!eFarm) {
-        this.farmlandEdgeGraphics.rect(px + TILE_SIZE, py + 3, 2, 4).fill(0x634427);
-        this.farmlandEdgeGraphics.rect(px + TILE_SIZE, py + 10, 1, 4).fill(0x50341c);
+        farmlandEdgeGraphics.rect(px + TILE_SIZE, py + 3, 2, 4).fill(0x634427);
+        farmlandEdgeGraphics.rect(px + TILE_SIZE, py + 10, 1, 4).fill(0x50341c);
       }
     }
   }
 
-  private addYSortedObjects(tile: TileCell): void {
+  private populateObjectsIntoChunk(
+    tile: TileCell,
+    ySprites: Sprite[],
+    wheatSprites: Sprite[],
+    treeCanopies: Sprite[],
+    occludables: OccludableTarget[],
+    lightSources: LightSource[],
+    torchMeltGraphics: Graphics
+  ): void {
     if (!this.textures) return;
     const basePx = tile.x * TILE_SIZE;
     const basePy = (tile.y + 1) * TILE_SIZE;
@@ -995,8 +1448,8 @@ export class ColonyRenderer {
       wall.anchor.set(0, 1);
       wall.position.set(basePx, basePy);
       wall.zIndex = basePy;
-      this.ySortedLayer.addChild(wall);
-      this.occludables.push({
+      ySprites.push(wall);
+      occludables.push({
         sprite: wall,
         baseTileX: tile.x + 0.5,
         baseTileY: tile.y + 1,
@@ -1010,8 +1463,8 @@ export class ColonyRenderer {
       door.anchor.set(0, 1);
       door.position.set(basePx, basePy);
       door.zIndex = basePy;
-      this.ySortedLayer.addChild(door);
-      this.occludables.push({
+      ySprites.push(door);
+      occludables.push({
         sprite: door,
         baseTileX: tile.x + 0.5,
         baseTileY: tile.y + 1,
@@ -1031,8 +1484,8 @@ export class ColonyRenderer {
       wheat.anchor.set(0.5, 1);
       wheat.position.set(basePx + TILE_SIZE / 2 + ox, basePy + oy);
       wheat.zIndex = basePy + oy - 1;
-      this.ySortedLayer.addChild(wheat);
-      this.wheatSprites.push(wheat);
+      ySprites.push(wheat);
+      wheatSprites.push(wheat);
     }
 
     if (tile.resource === 'ore_deposit') {
@@ -1040,7 +1493,25 @@ export class ColonyRenderer {
       ore.anchor.set(0.5, 0.85);
       ore.position.set(basePx + TILE_SIZE / 2, basePy);
       ore.zIndex = basePy;
-      this.ySortedLayer.addChild(ore);
+      ySprites.push(ore);
+    }
+
+    if (tile.resource === 'berry_bush' || tile.resource === 'berry_bush_empty') {
+      const bush = new Sprite(
+        tile.resource === 'berry_bush' ? this.textures.berryBush : this.textures.berryBushEmpty
+      );
+      bush.anchor.set(0.5, 1);
+      bush.position.set(basePx + TILE_SIZE / 2, basePy);
+      bush.zIndex = basePy;
+      ySprites.push(bush);
+    }
+
+    if (tile.resource === 'ancient_ruin') {
+      const ruin = new Sprite(this.textures.ancientRuin);
+      ruin.anchor.set(0.5, 0.85);
+      ruin.position.set(basePx + TILE_SIZE / 2, basePy);
+      ruin.zIndex = basePy;
+      ySprites.push(ruin);
     }
 
     if (tile.resource === 'tree_small') {
@@ -1048,16 +1519,16 @@ export class ColonyRenderer {
       trunk.anchor.set(0.5, 1);
       trunk.position.set(basePx + TILE_SIZE / 2, basePy);
       trunk.zIndex = basePy;
-      this.ySortedLayer.addChild(trunk);
+      ySprites.push(trunk);
 
       const canopy = new Sprite(this.textures.treeSmallCanopy);
       canopy.anchor.set(0.5, 1);
       canopy.position.set(basePx + TILE_SIZE / 2, basePy);
       canopy.zIndex = basePy + 1;
-      this.ySortedLayer.addChild(canopy);
-      this.treeCanopies.push(canopy);
+      ySprites.push(canopy);
+      treeCanopies.push(canopy);
 
-      this.occludables.push({
+      occludables.push({
         sprite: canopy,
         baseTileX: tile.x + 0.5,
         baseTileY: tile.y + 1,
@@ -1073,16 +1544,16 @@ export class ColonyRenderer {
       trunk.anchor.set(0.5, 1);
       trunk.position.set(basePx + TILE_SIZE / 2, basePy);
       trunk.zIndex = basePy;
-      this.ySortedLayer.addChild(trunk);
+      ySprites.push(trunk);
 
       const canopy = new Sprite(this.textures.treeLargeCanopy);
       canopy.anchor.set(0.5, 1);
       canopy.position.set(basePx + TILE_SIZE / 2, basePy);
       canopy.zIndex = basePy + 1;
-      this.ySortedLayer.addChild(canopy);
-      this.treeCanopies.push(canopy);
+      ySprites.push(canopy);
+      treeCanopies.push(canopy);
 
-      this.occludables.push({
+      occludables.push({
         sprite: canopy,
         baseTileX: tile.x + 0.5,
         baseTileY: tile.y + 1,
@@ -1094,68 +1565,80 @@ export class ColonyRenderer {
     }
 
     if (tile.prop === 'bed') {
-      // Bed base always solid (alpha 1.0) below sleeping villager, blanket overlay above villager
       const bed = new Sprite(this.textures.bed);
       bed.anchor.set(0.06, 1);
       bed.position.set(basePx, basePy);
       bed.zIndex = basePy - 4;
-      this.ySortedLayer.addChild(bed);
+      ySprites.push(bed);
 
       const blanket = new Sprite(this.textures.bedBlanketOverlay);
       blanket.anchor.set(0.06, 1);
       blanket.position.set(basePx, basePy);
       blanket.zIndex = basePy;
-      this.ySortedLayer.addChild(blanket);
+      ySprites.push(blanket);
     } else if (tile.prop === 'crate') {
-      const isBarrel = tile.x % 2 === 0;
+      const isBarrel = Math.abs(tile.x) % 2 === 0;
       const propSprite = new Sprite(isBarrel ? this.textures.barrel : this.textures.crate);
       propSprite.anchor.set(0, 1);
       propSprite.position.set(basePx, basePy);
       propSprite.zIndex = basePy;
-      this.ySortedLayer.addChild(propSprite);
+      ySprites.push(propSprite);
     } else if (tile.prop === 'fence') {
       const mask = this.engine.grid.getFenceMask(tile.x, tile.y);
       const fence = new Sprite(this.textures.fences[mask]);
       fence.anchor.set(0, 1);
       fence.position.set(basePx, basePy);
       fence.zIndex = basePy;
-      this.ySortedLayer.addChild(fence);
+      ySprites.push(fence);
     } else if (tile.prop === 'torch') {
       const torch = new Sprite(this.textures.torch);
       torch.anchor.set(0, 1);
       torch.position.set(basePx, basePy);
       torch.zIndex = basePy;
-      this.ySortedLayer.addChild(torch);
-      this.lightSources.push({ x: basePx + 8, y: basePy - 12, radius: 64, phase: tile.x * 1.7 + tile.y });
+      ySprites.push(torch);
+      lightSources.push({ x: basePx + 8, y: basePy - 12, radius: 64, phase: tile.x * 1.7 + tile.y });
       if (tile.structure !== 'floor_wood') {
-        this.outdoorTorchPositions.push({ x: basePx + 8, y: basePy - 2 });
+        torchMeltGraphics.circle(basePx + 8, basePy - 2, 18).fill({ color: 0x6e8c36, alpha: 0.75 });
+        torchMeltGraphics.circle(basePx + 8, basePy - 2, 10).fill({ color: 0x6b4c2c, alpha: 0.75 });
       }
     } else if (tile.prop === 'flower_pot') {
       const pot = new Sprite(this.textures.flowerPot);
       pot.anchor.set(0, 1);
       pot.position.set(basePx, basePy);
       pot.zIndex = basePy;
-      this.ySortedLayer.addChild(pot);
+      ySprites.push(pot);
     } else if (tile.prop === 'oven') {
       const oven = new Sprite(this.textures.oven);
       oven.anchor.set(0, 1);
       oven.position.set(basePx, basePy);
       oven.zIndex = basePy;
-      this.ySortedLayer.addChild(oven);
-      this.lightSources.push({ x: basePx + 8, y: basePy - 8, radius: 56, phase: tile.x * 2.3 + tile.y });
+      ySprites.push(oven);
+      lightSources.push({ x: basePx + 8, y: basePy - 8, radius: 56, phase: tile.x * 2.3 + tile.y });
     } else if (tile.prop === 'smelter') {
       const smelter = new Sprite(this.textures.smelter);
       smelter.anchor.set(0, 1);
       smelter.position.set(basePx, basePy);
       smelter.zIndex = basePy;
-      this.ySortedLayer.addChild(smelter);
-      this.lightSources.push({ x: basePx + 8, y: basePy - 7, radius: 68, phase: tile.x * 1.9 + tile.y });
+      ySprites.push(smelter);
+      lightSources.push({ x: basePx + 8, y: basePy - 7, radius: 68, phase: tile.x * 1.9 + tile.y });
     } else if (tile.prop === 'anvil') {
       const anvil = new Sprite(this.textures.anvil);
       anvil.anchor.set(0, 1);
       anvil.position.set(basePx, basePy);
       anvil.zIndex = basePy;
-      this.ySortedLayer.addChild(anvil);
+      ySprites.push(anvil);
+    } else if (tile.prop === 'watchtower') {
+      const tower = new Sprite(this.textures.watchtower);
+      tower.anchor.set(0.5, 1);
+      tower.position.set(basePx + TILE_SIZE / 2, basePy);
+      tower.zIndex = basePy;
+      ySprites.push(tower);
+      lightSources.push({
+        x: basePx + TILE_SIZE / 2,
+        y: basePy - 30,
+        radius: 92,
+        phase: tile.x * 1.3 + tile.y,
+      });
     }
   }
 
@@ -1461,6 +1944,9 @@ export class ColonyRenderer {
       else if (task.type === 'build_oven') blueprintTex = this.textures.oven;
       else if (task.type === 'build_smelter') blueprintTex = this.textures.smelter;
       else if (task.type === 'build_anvil') blueprintTex = this.textures.anvil;
+      else if (task.type === 'build_road') blueprintTex = this.textures.roads[0];
+      else if (task.type === 'build_bridge') blueprintTex = this.textures.bridgeWood;
+      else if (task.type === 'build_watchtower') blueprintTex = this.textures.watchtower;
       else if (task.type === 'plant_wheat') blueprintTex = this.textures.farmland;
 
       if (blueprintTex) {
@@ -1475,7 +1961,8 @@ export class ColonyRenderer {
           task.type === 'build_flower_pot' ||
           task.type === 'build_oven' ||
           task.type === 'build_smelter' ||
-          task.type === 'build_anvil'
+          task.type === 'build_anvil' ||
+          task.type === 'build_watchtower'
         ) {
           ghost.anchor.set(0, 1);
           ghost.position.set(px, py + TILE_SIZE);
@@ -1529,6 +2016,9 @@ export class ColonyRenderer {
     else if (this.toolMode === 'build_oven') previewTex = this.textures.oven;
     else if (this.toolMode === 'build_smelter') previewTex = this.textures.smelter;
     else if (this.toolMode === 'build_anvil') previewTex = this.textures.anvil;
+    else if (this.toolMode === 'build_road') previewTex = this.textures.roads[0];
+    else if (this.toolMode === 'build_bridge') previewTex = this.textures.bridgeWood;
+    else if (this.toolMode === 'build_watchtower') previewTex = this.textures.watchtower;
     else if (this.toolMode === 'farm_plot') previewTex = this.textures.farmland;
 
     if (previewTex) {
@@ -1549,7 +2039,8 @@ export class ColonyRenderer {
         this.toolMode === 'build_flower_pot' ||
         this.toolMode === 'build_oven' ||
         this.toolMode === 'build_smelter' ||
-        this.toolMode === 'build_anvil'
+        this.toolMode === 'build_anvil' ||
+        this.toolMode === 'build_watchtower'
       ) {
         this.ghostSprite.anchor.set(0, 1);
         this.ghostSprite.position.set(px, py + TILE_SIZE);
@@ -1562,22 +2053,6 @@ export class ColonyRenderer {
     } else if (this.ghostSprite) {
       this.ghostSprite.visible = false;
     }
-  }
-
-  private drawGridOverlay(): void {
-    const mapW = GRID_WIDTH * TILE_SIZE;
-    const mapH = GRID_HEIGHT * TILE_SIZE;
-
-    this.gridOverlayGraphics.clear();
-    for (let x = 0; x <= GRID_WIDTH; x++) {
-      const px = x * TILE_SIZE;
-      this.gridOverlayGraphics.moveTo(px, 0).lineTo(px, mapH);
-    }
-    for (let y = 0; y <= GRID_HEIGHT; y++) {
-      const py = y * TILE_SIZE;
-      this.gridOverlayGraphics.moveTo(0, py).lineTo(mapW, py);
-    }
-    this.gridOverlayGraphics.stroke({ width: 1, color: 0x243018, alpha: 0.18 });
   }
 
   public destroy(): void {

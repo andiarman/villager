@@ -1,5 +1,6 @@
 import { World } from 'miniplex';
 import { EventSystem } from './EventSystem';
+import { FogOfWarSystem } from './FogOfWarSystem';
 import { GridSystem } from './GridSystem';
 import { MERCHANT_PARKING_TILE, MerchantSystem } from './MerchantSystem';
 import { PathfindingClient } from './PathfindingClient';
@@ -53,6 +54,8 @@ const TOOL_COST: Partial<Record<ToolMode, { wood?: number; ore?: number; ironIng
   build_wall: { wood: 2 },
   build_door: { wood: 2 },
   build_floor: { wood: 1 },
+  build_road: { ore: 1 },
+  build_bridge: { wood: 2 },
   build_bed: { wood: 3 },
   build_crate: { wood: 2 },
   build_fence: { wood: 1 },
@@ -61,10 +64,12 @@ const TOOL_COST: Partial<Record<ToolMode, { wood?: number; ore?: number; ironIng
   build_oven: { wood: 2, ore: 1 },
   build_smelter: { wood: 3, ore: 3 },
   build_anvil: { wood: 2, ironIngot: 2 },
+  build_watchtower: { wood: 4, ore: 2 },
 };
 
 export class SimulationEngine {
   public readonly grid: GridSystem;
+  public readonly fogSystem = new FogOfWarSystem();
   public readonly world = new World<VillagerEntity>();
   public readonly taskManager = new TaskManager();
   public readonly roomSystem = new RoomSystem();
@@ -95,6 +100,9 @@ export class SimulationEngine {
   private recruitCounter = 0;
   private socialHappinessBonus = 0;
   private devLockTime = false;
+  private readonly berryRegrowList: { x: number; y: number; daysLeft: number }[] = [];
+  private ruinNotification: { id: number; text: string } | null = null;
+  private nextRuinNotifId = 1;
   private readonly listeners = new Set<SimListener>();
   private readonly soundListeners = new Set<SoundListener>();
   private readonly newDayListeners = new Set<NewDayListener>();
@@ -102,6 +110,7 @@ export class SimulationEngine {
   constructor(seed = 2026) {
     this.grid = new GridSystem(seed);
     this.roomSystem.recompute(this.grid);
+    this.fogSystem.revealRadius(28.5, 30.5, 16);
     this.spawnInitialVillagers();
     this.seedInitialTasks();
   }
@@ -322,6 +331,7 @@ export class SimulationEngine {
   }
 
   public canApplyToolAtTile(mode: ToolMode, tileX: number, tileY: number): boolean {
+    if (!this.fogSystem.isExplored(tileX, tileY)) return false;
     const tile = this.grid.getTile(tileX, tileY);
     if (!tile) return false;
     if (!this.canAffordTool(mode)) return false;
@@ -337,16 +347,27 @@ export class SimulationEngine {
           tile.prop === 'none' &&
           tile.resource === 'none'
         );
+      case 'build_bridge':
+        return tile.terrain === 'water' && tile.structure === 'none';
       case 'build_wall':
       case 'build_door':
         return (
+          tile.terrain !== 'water' &&
           tile.structure !== 'wall_wood' &&
           tile.structure !== 'door_wood' &&
           tile.prop === 'none' &&
-          tile.resource !== 'ore_deposit'
+          tile.resource !== 'ore_deposit' &&
+          tile.resource !== 'ancient_ruin'
         );
       case 'build_floor':
-        return tile.structure === 'none' && tile.resource === 'none';
+        return tile.terrain !== 'water' && tile.structure === 'none' && tile.resource === 'none';
+      case 'build_road':
+        return (
+          tile.terrain !== 'water' &&
+          tile.structure === 'none' &&
+          tile.resource === 'none' &&
+          tile.prop === 'none'
+        );
       case 'build_bed':
       case 'build_crate':
       case 'build_fence':
@@ -355,7 +376,9 @@ export class SimulationEngine {
       case 'build_oven':
       case 'build_smelter':
       case 'build_anvil':
+      case 'build_watchtower':
         return (
+          tile.terrain !== 'water' &&
           tile.structure !== 'wall_wood' &&
           tile.structure !== 'door_wood' &&
           tile.prop === 'none' &&
@@ -364,7 +387,12 @@ export class SimulationEngine {
       case 'deconstruct':
         return tile.structure === 'wall_wood' || tile.structure === 'door_wood' || tile.prop !== 'none';
       case 'remove_floor':
-        return tile.structure === 'floor_wood' || tile.structure === 'farmland';
+        return (
+          tile.structure === 'floor_wood' ||
+          tile.structure === 'farmland' ||
+          tile.structure === 'road_stone' ||
+          tile.structure === 'bridge_wood'
+        );
       case 'cancel':
         return true;
       case 'none':
@@ -410,6 +438,12 @@ export class SimulationEngine {
       case 'build_floor':
         enqueued = this.taskManager.enqueueTask('build_floor', tileX, tileY);
         break;
+      case 'build_road':
+        enqueued = this.taskManager.enqueueTask('build_road', tileX, tileY);
+        break;
+      case 'build_bridge':
+        enqueued = this.taskManager.enqueueTask('build_bridge', tileX, tileY);
+        break;
       case 'build_bed':
         enqueued = this.taskManager.enqueueTask('build_bed', tileX, tileY);
         break;
@@ -434,6 +468,9 @@ export class SimulationEngine {
       case 'build_anvil':
         enqueued = this.taskManager.enqueueTask('build_anvil', tileX, tileY);
         break;
+      case 'build_watchtower':
+        enqueued = this.taskManager.enqueueTask('build_watchtower', tileX, tileY);
+        break;
       case 'deconstruct':
         enqueued = this.taskManager.enqueueTask('deconstruct', tileX, tileY);
         break;
@@ -454,6 +491,7 @@ export class SimulationEngine {
   }
 
   public queueGatherAtTile(tileX: number, tileY: number): boolean {
+    if (!this.fogSystem.isExplored(tileX, tileY)) return false;
     const tile = this.grid.getTile(tileX, tileY);
     if (!tile) return false;
 
@@ -464,6 +502,10 @@ export class SimulationEngine {
       enqueued = this.taskManager.enqueueTask('mine_ore', tileX, tileY);
     } else if (tile.resource === 'wheat') {
       enqueued = this.taskManager.enqueueTask('harvest_wheat', tileX, tileY);
+    } else if (tile.resource === 'berry_bush') {
+      enqueued = this.taskManager.enqueueTask('gather_berry', tileX, tileY);
+    } else if (tile.resource === 'ancient_ruin') {
+      enqueued = this.taskManager.enqueueTask('explore_ruin', tileX, tileY);
     }
 
     if (enqueued) {
@@ -515,6 +557,16 @@ export class SimulationEngine {
     this.notify();
   }
 
+  public dismissRuinNotification(): void {
+    this.ruinNotification = null;
+    this.notify();
+  }
+
+  public setDevRevealAllFog(): void {
+    this.fogSystem.revealAll();
+    this.notify();
+  }
+
   public resetDevOverrides(): void {
     this.devLockTime = false;
     this.seasonSystem.devTransitionOverride = null;
@@ -563,6 +615,21 @@ export class SimulationEngine {
           this.socialHappinessBonus = Math.min(25, this.socialHappinessBonus + 20);
           this.emitSound('tier_up');
         }
+        if (this.seasonSystem.season !== 'WINTER' && this.berryRegrowList.length > 0) {
+          let regrew = false;
+          for (let i = this.berryRegrowList.length - 1; i >= 0; i--) {
+            this.berryRegrowList[i].daysLeft -= 1;
+            if (this.berryRegrowList[i].daysLeft <= 0) {
+              const entry = this.berryRegrowList.splice(i, 1)[0];
+              const t = this.grid.getTile(entry.x, entry.y);
+              if (t && t.resource === 'berry_bush_empty') {
+                this.grid.setResource(entry.x, entry.y, 'berry_bush');
+                regrew = true;
+              }
+            }
+          }
+          if (regrew) this.gridRevision++;
+        }
         this.tryRecruitVillager();
         const snap = this.getSnapshot();
         for (const listener of this.newDayListeners) {
@@ -586,6 +653,11 @@ export class SimulationEngine {
     for (const villager of this.world.entities) {
       this.updateVillagerNeeds(villager, deltaTick);
       this.updateVillagerAI(villager, deltaTick);
+    }
+    if (this.tickCount % 5 === 0) {
+      for (const villager of this.world.entities) {
+        this.fogSystem.revealRadius(villager.position.x, villager.position.y, 6);
+      }
     }
     this.updateSocialInteractions();
   }
@@ -898,7 +970,9 @@ export class SimulationEngine {
       const dx = next.x - v.position.x;
       const dy = next.y - v.position.y;
       const dist = Math.hypot(dx, dy);
-      const stepDist = VILLAGER_SPEED_TILES_PER_TICK * deltaTick;
+      const underfoot = this.grid.getTile(Math.floor(v.position.x), Math.floor(v.position.y));
+      const roadMult = underfoot?.structure === 'road_stone' ? 1.3 : 1.0;
+      const stepDist = VILLAGER_SPEED_TILES_PER_TICK * roadMult * deltaTick;
 
       if (dist <= stepDist) {
         v.position.x = next.x;
@@ -932,6 +1006,9 @@ export class SimulationEngine {
 
       let workSpeed =
         task.category === 'farm' ? this.seasonSystem.getFarmWorkMultiplier() : 1.0;
+      if (task.category === 'farm' && this.isNearWater(task.targetX, task.targetY, 2)) {
+        workSpeed *= 1.25;
+      }
       if (v.hasIronTool) {
         workSpeed *= 1.35;
       }
@@ -979,6 +1056,34 @@ export class SimulationEngine {
           this.stockpile.ore += 3;
           this.emitSound('mine', task.targetX, task.targetY);
           break;
+        case 'gather_berry':
+          this.stockpile.bread += 2;
+          this.grid.setResource(task.targetX, task.targetY, 'berry_bush_empty');
+          this.berryRegrowList.push({ x: task.targetX, y: task.targetY, daysLeft: 3 });
+          this.gridRevision++;
+          this.emitSound('chop', task.targetX, task.targetY);
+          break;
+        case 'explore_ruin': {
+          this.grid.setResource(task.targetX, task.targetY, 'none');
+          const roll = Math.abs(task.targetX * 31 + task.targetY * 17 + this.tickCount) % 3;
+          let msg = '';
+          if (roll === 0) {
+            const coins = 20 + (this.tickCount % 16);
+            this.stockpile.coins += coins;
+            msg = `+${coins} Koin`;
+          } else if (roll === 1) {
+            const ingots = 2 + (this.tickCount % 2);
+            this.stockpile.ironIngot += ingots;
+            msg = `+${ingots} Besi`;
+          } else {
+            this.stockpile.ironTool += 1;
+            msg = '+1 Alat Besi';
+          }
+          this.ruinNotification = { id: this.nextRuinNotifId++, text: msg };
+          this.gridRevision++;
+          this.emitSound('coin', task.targetX, task.targetY);
+          break;
+        }
         case 'cook_bread':
           if (this.stockpile.wheat >= 2) {
             this.stockpile.wheat -= 2;
@@ -1003,6 +1108,16 @@ export class SimulationEngine {
         case 'build_floor':
           this.grid.setStructure(task.targetX, task.targetY, 'floor_wood');
           this.roomSystem.recompute(this.grid);
+          this.gridRevision++;
+          this.emitSound('build', task.targetX, task.targetY);
+          break;
+        case 'build_road':
+          this.grid.setStructure(task.targetX, task.targetY, 'road_stone');
+          this.gridRevision++;
+          this.emitSound('build', task.targetX, task.targetY);
+          break;
+        case 'build_bridge':
+          this.grid.setStructure(task.targetX, task.targetY, 'bridge_wood');
           this.gridRevision++;
           this.emitSound('build', task.targetX, task.targetY);
           break;
@@ -1051,6 +1166,12 @@ export class SimulationEngine {
           this.gridRevision++;
           this.emitSound('build', task.targetX, task.targetY);
           break;
+        case 'build_watchtower':
+          this.grid.setProp(task.targetX, task.targetY, 'watchtower');
+          this.fogSystem.revealRadius(task.targetX + 0.5, task.targetY + 0.5, 18);
+          this.gridRevision++;
+          this.emitSound('build', task.targetX, task.targetY);
+          break;
         case 'SMELT_IRON':
           this.stockpile.ironIngot += 1;
           this.emitSound('cook', task.targetX, task.targetY);
@@ -1089,6 +1210,17 @@ export class SimulationEngine {
     this.taskManager.removeTask(task.id);
   }
 
+  private isNearWater(tileX: number, tileY: number, radius: number): boolean {
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        if (this.grid.getTile(tileX + dx, tileY + dy)?.terrain === 'water') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private computeHappiness(): number {
     let beds = 0;
     for (const tile of this.grid.getAllTiles()) {
@@ -1102,7 +1234,8 @@ export class SimulationEngine {
 
   public exportState(): SerializedSimState {
     return {
-      version: 1,
+      version: 2,
+      worldSeed: this.grid.seed,
       tickCount: this.tickCount,
       dayCount: this.dayCount,
       year: this.seasonSystem.year,
@@ -1121,7 +1254,9 @@ export class SimulationEngine {
       stockpile: { ...this.stockpile },
       merchantTicksLeft: this.merchantTicksLeft,
       rotationIndex: this.merchantSystem.rotationIndex,
-      tiles: this.grid.getAllTiles().map((t) => ({ ...t })),
+      dirtyChunks: this.grid.getDirtyChunks(),
+      fogChunks: this.fogSystem.exportFog(),
+      fogAllRevealed: this.fogSystem.allRevealed,
       villagers: this.world.entities.map((v) => ({
         ...v,
         position: { ...v.position },
@@ -1134,7 +1269,7 @@ export class SimulationEngine {
   }
 
   public importState(saved: SerializedSimState): boolean {
-    if (saved.version !== 1) return false;
+    if (saved.version !== 1 && saved.version !== 2) return false;
 
     this.tickCount = saved.tickCount;
     this.dayCount = saved.dayCount ?? 1;
@@ -1169,13 +1304,18 @@ export class SimulationEngine {
     });
     this.merchantTicksLeft = saved.merchantTicksLeft;
 
-    for (const t of saved.tiles) {
-      this.grid.setTerrain(t.x, t.y, t.terrain);
-      this.grid.setStructure(t.x, t.y, t.structure);
-      this.grid.setResource(t.x, t.y, t.resource);
-      this.grid.setProp(t.x, t.y, t.prop);
-      if (t.prop === 'bed') {
-        this.grid.setBedOwner(t.x, t.y, t.bedOwnerId ?? null);
+    this.grid.resetWithSeed(saved.worldSeed ?? 2026);
+    if (saved.dirtyChunks && saved.dirtyChunks.length > 0) {
+      this.grid.applyDirtyChunks(saved.dirtyChunks);
+    } else if (saved.tiles) {
+      for (const t of saved.tiles) {
+        this.grid.setTerrain(t.x, t.y, t.terrain);
+        this.grid.setStructure(t.x, t.y, t.structure);
+        this.grid.setResource(t.x, t.y, t.resource);
+        this.grid.setProp(t.x, t.y, t.prop);
+        if (t.prop === 'bed') {
+          this.grid.setBedOwner(t.x, t.y, t.bedOwnerId ?? null);
+        }
       }
     }
 
@@ -1198,6 +1338,21 @@ export class SimulationEngine {
         v.sleepTarget = null;
         v.warmTarget = null;
         v.path = [];
+      }
+    }
+
+    if (saved.fogChunks) {
+      this.fogSystem.importFog(saved.fogChunks, saved.fogAllRevealed ?? false);
+    } else {
+      this.fogSystem.reset();
+      this.fogSystem.revealRadius(28.5, 30.5, 16);
+      for (const tile of this.grid.getAllTiles()) {
+        if (tile.prop === 'watchtower') {
+          this.fogSystem.revealRadius(tile.x + 0.5, tile.y + 0.5, 18);
+        }
+      }
+      for (const v of this.world.entities) {
+        this.fogSystem.revealRadius(v.position.x, v.position.y, 6);
       }
     }
 
@@ -1236,6 +1391,7 @@ export class SimulationEngine {
       ),
       activeTaskCount: this.taskManager.getCount(),
       gridRevision: this.gridRevision,
+      fogRevision: this.fogSystem.revision,
       merchantRefreshSeconds: Math.max(0, Math.ceil((this.merchantTicksLeft * FIXED_TICK_MS) / 1000)),
       activeMerchant: this.merchantSystem.activeMerchant,
       merchantPhase: this.merchantSystem.phase,
@@ -1244,6 +1400,7 @@ export class SimulationEngine {
       parkingTile: { ...MERCHANT_PARKING_TILE },
       tradeOffers: this.merchantSystem.getOffers(),
       activeEvent: this.eventSystem.activeEvent,
+      ruinNotification: this.ruinNotification,
       villagers: this.world.entities.map((v) => ({
         ...v,
         position: { ...v.position },

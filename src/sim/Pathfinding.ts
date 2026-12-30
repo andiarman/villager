@@ -16,8 +16,8 @@ const CARDINAL_DIRS: readonly [number, number][] = [
   [-1, 0],
 ];
 
-function keyOf(x: number, y: number): number {
-  return y * 100 + x;
+function keyOf(x: number, y: number): string {
+  return `${x},${y}`;
 }
 
 function manhattan(ax: number, ay: number, bx: number, by: number): number {
@@ -64,8 +64,8 @@ export function findPath(
   const open: AStarNode[] = [
     { x: sx, y: sy, g: 0, f: manhattan(sx, sy, tx, ty), parent: null },
   ];
-  const closed = new Set<number>();
-  const bestG = new Map<number, number>([[keyOf(sx, sy), 0]]);
+  const closed = new Set<string>();
+  const bestG = new Map<string, number>([[keyOf(sx, sy), 0]]);
 
   let iterations = 0;
   const maxIterations = 2400;

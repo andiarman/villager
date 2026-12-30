@@ -94,6 +94,18 @@ export class CameraController {
     this.applyTransform();
   }
 
+  public getViewportWorldBounds(
+    viewportWidth: number,
+    viewportHeight: number
+  ): { minX: number; minY: number; maxX: number; maxY: number } {
+    return {
+      minX: -this.panX / this.zoom,
+      minY: -this.panY / this.zoom,
+      maxX: (viewportWidth - this.panX) / this.zoom,
+      maxY: (viewportHeight - this.panY) / this.zoom,
+    };
+  }
+
   private applyTransform(): void {
     this.target.scale.set(this.zoom);
     this.target.position.set(Math.round(this.panX), Math.round(this.panY));

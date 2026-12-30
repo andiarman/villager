@@ -24,9 +24,15 @@ export interface ColonyTextures {
   grassDetail: Texture[];
   stoneTop: Texture;
   stoneCliffFront: Texture;
+  waterFrames: [Texture, Texture, Texture];
+  frozenWater: Texture;
   floorWood: Texture;
+  bridgeWood: Texture;
   farmland: Texture;
   wheatVariants: Texture[];
+  berryBush: Texture;
+  berryBushEmpty: Texture;
+  ancientRuin: Texture;
   oreDeposit: Texture;
   treeSmallTrunk: Texture;
   treeSmallCanopy: Texture;
@@ -42,6 +48,8 @@ export interface ColonyTextures {
   oven: Texture;
   smelter: Texture;
   anvil: Texture;
+  watchtower: Texture;
+  roads: Texture[];
   fences: Texture[];
   villagerFrames: Record<VillagerVariant, Texture[]>;
   villagerPortraits: Record<VillagerVariant, string>;
@@ -65,10 +73,17 @@ export interface ColonyTextures {
     snowCapSmelter: Texture;
     snowCapAnvil: Texture;
     snowCapWheat: Texture;
+    snowCapRoad: Texture;
+    snowCapBridge: Texture;
+    snowCapBerry: Texture;
+    snowCapRuin: Texture;
+    snowCapWatchtower: Texture;
     snowCapCart: Texture;
     snowCapStall: Texture;
     autumnLeavesWall: Texture;
     autumnLeavesGround: Texture;
+    autumnLeavesRuin: Texture;
+    autumnLeavesWatchtower: Texture;
     autumnLeavesStall: Texture;
   };
 }
@@ -1095,6 +1110,184 @@ function createTaskMarker(): Texture {
   return bufferToTexture(buf);
 }
 
+function createWaterFrame(frame: number): Texture {
+  const buf = createBuffer(16, 16);
+  fillRect(buf, 0, 0, 16, 16, PALETTE.water.midtone);
+  fillRect(buf, 0, 0, 16, 4, PALETTE.water.shadow);
+  const shift = frame * 4;
+  fillRect(buf, (2 + shift) % 13, 3, 4, 1, PALETTE.water.highlight);
+  fillRect(buf, (9 + shift) % 12, 8, 5, 1, PALETTE.water.highlight);
+  fillRect(buf, (4 + shift) % 13, 13, 4, 1, PALETTE.water.highlight);
+  fillRect(buf, (1 + shift) % 14, 11, 3, 1, PALETTE.water.shadow);
+  return bufferToTexture(buf);
+}
+
+function createFrozenWater(): Texture {
+  const buf = createBuffer(16, 16);
+  fillRect(buf, 0, 0, 16, 16, PALETTE.frozenWater.midtone);
+  fillRect(buf, 1, 2, 6, 3, PALETTE.frozenWater.highlight);
+  fillRect(buf, 9, 10, 5, 3, PALETTE.frozenWater.highlight);
+  fillRect(buf, 3, 6, 5, 1, PALETTE.frozenWater.crack);
+  fillRect(buf, 7, 7, 3, 1, PALETTE.frozenWater.crack);
+  fillRect(buf, 10, 4, 1, 4, PALETTE.frozenWater.crack);
+  return bufferToTexture(buf);
+}
+
+function createBridgeWood(): Texture {
+  const buf = createBuffer(16, 16);
+  // Drop shadow on water below
+  fillRect(buf, 0, 14, 16, 2, PALETTE.water.outline);
+  // Wooden planks across
+  drawWoodPlanks(buf, 0, 2, 16, 12);
+  // Thin top & bottom bridge railings
+  fillRect(buf, 0, 1, 16, 2, PALETTE.wood.highlight);
+  fillRect(buf, 0, 12, 16, 2, PALETTE.wood.shadow);
+  fillRect(buf, 2, 0, 2, 3, PALETTE.wood.barkMid);
+  fillRect(buf, 12, 0, 2, 3, PALETTE.wood.barkMid);
+  fillRect(buf, 2, 11, 2, 3, PALETTE.wood.barkShadow);
+  fillRect(buf, 12, 11, 2, 3, PALETTE.wood.barkShadow);
+  return bufferToTexture(buf);
+}
+
+function createBerryBush(withBerries: boolean): Texture {
+  const buf = createBuffer(16, 16);
+  drawContactShadow(buf, 8, 14, 6, 2, 85);
+  fillEllipse(buf, 8, 10, 6, 4, PALETTE.foliage.shadow);
+  fillEllipse(buf, 6, 8, 4, 3, PALETTE.foliage.midtone);
+  fillEllipse(buf, 10, 9, 4, 3, PALETTE.foliage.midtone);
+  fillEllipse(buf, 8, 6, 4, 3, PALETTE.foliage.highlight);
+  if (withBerries) {
+    fillRect(buf, 5, 7, 2, 2, PALETTE.ore.midtone);
+    fillRect(buf, 10, 6, 2, 2, PALETTE.ore.midtone);
+    fillRect(buf, 7, 10, 2, 2, PALETTE.ore.midtone);
+    setPx(buf, 5, 7, hexToRgba(PALETTE.ore.highlight));
+    setPx(buf, 10, 6, hexToRgba(PALETTE.ore.highlight));
+  }
+  applyColoredOutline(buf, PALETTE.foliage.outline);
+  return bufferToTexture(buf);
+}
+
+function createAncientRuin(): Texture {
+  const buf = createBuffer(32, 32);
+  drawContactShadow(buf, 16, 28, 12, 4, 95);
+  // Broken mossy stone floor slab
+  fillRect(buf, 5, 18, 22, 10, PALETTE.warmStone.shadow);
+  fillRect(buf, 6, 17, 20, 8, PALETTE.warmStone.midtone);
+  // Left & right cracked stone pillars
+  fillRect(buf, 5, 6, 5, 16, PALETTE.warmStone.midtone);
+  fillRect(buf, 5, 6, 5, 3, PALETTE.warmStone.highlight);
+  fillRect(buf, 5, 16, 5, 6, PALETTE.warmStone.cliffFace);
+  fillRect(buf, 22, 9, 5, 13, PALETTE.warmStone.midtone);
+  fillRect(buf, 22, 9, 5, 3, PALETTE.warmStone.highlight);
+  fillRect(buf, 22, 17, 5, 5, PALETTE.warmStone.cliffFace);
+  // Moss accents
+  fillRect(buf, 6, 10, 3, 3, PALETTE.foliage.midtone);
+  fillRect(buf, 23, 13, 3, 2, PALETTE.foliage.midtone);
+  fillRect(buf, 9, 23, 4, 2, PALETTE.foliage.shadow);
+  // Old treasure chest in center
+  fillRect(buf, 12, 16, 8, 6, PALETTE.wood.barkMid);
+  fillRect(buf, 12, 15, 8, 2, PALETTE.wood.highlight);
+  fillRect(buf, 15, 17, 2, 2, PALETTE.ore.spark);
+  applyColoredOutline(buf, PALETTE.warmStone.outline);
+  return bufferToTexture(buf);
+}
+
+function createRoadStone(mask: number): Texture {
+  const buf = createBuffer(16, 16);
+  const hasN = (mask & 1) !== 0;
+  const hasE = (mask & 2) !== 0;
+  const hasS = (mask & 4) !== 0;
+  const hasW = (mask & 8) !== 0;
+
+  // Center cobblestone pad embedded in grass
+  fillRect(buf, 2, 2, 12, 12, PALETTE.warmStone.shadow);
+  fillRect(buf, 3, 3, 10, 10, PALETTE.warmStone.midtone);
+
+  if (hasN) {
+    fillRect(buf, 2, 0, 12, 3, PALETTE.warmStone.shadow);
+    fillRect(buf, 3, 0, 10, 3, PALETTE.warmStone.midtone);
+  }
+  if (hasS) {
+    fillRect(buf, 2, 13, 12, 3, PALETTE.warmStone.shadow);
+    fillRect(buf, 3, 13, 10, 3, PALETTE.warmStone.midtone);
+  }
+  if (hasW) {
+    fillRect(buf, 0, 2, 3, 12, PALETTE.warmStone.shadow);
+    fillRect(buf, 0, 3, 3, 10, PALETTE.warmStone.midtone);
+  }
+  if (hasE) {
+    fillRect(buf, 13, 2, 3, 12, PALETTE.warmStone.shadow);
+    fillRect(buf, 13, 3, 3, 10, PALETTE.warmStone.midtone);
+  }
+
+  // Flat warm cobblestones with highlight & mortar gaps
+  fillRect(buf, 4, 4, 4, 3, PALETTE.warmStone.highlight);
+  fillRect(buf, 9, 4, 3, 4, PALETTE.warmStone.highlight);
+  fillRect(buf, 4, 8, 5, 4, PALETTE.warmStone.highlight);
+  fillRect(buf, 10, 9, 3, 3, PALETTE.warmStone.highlight);
+  if (hasN) fillRect(buf, 5, 1, 5, 2, PALETTE.warmStone.highlight);
+  if (hasS) fillRect(buf, 5, 13, 5, 2, PALETTE.warmStone.highlight);
+  if (hasW) fillRect(buf, 1, 5, 2, 5, PALETTE.warmStone.highlight);
+  if (hasE) fillRect(buf, 13, 5, 2, 5, PALETTE.warmStone.highlight);
+
+  return bufferToTexture(buf);
+}
+
+function createWatchtower(): Texture {
+  const buf = createBuffer(24, 40);
+  drawContactShadow(buf, 12, 37, 10, 3, 95);
+
+  // Sturdy wooden legs (3/4 perspective)
+  fillRect(buf, 5, 22, 3, 15, PALETTE.wood.barkMid);
+  fillRect(buf, 16, 22, 3, 15, PALETTE.wood.barkShadow);
+  fillRect(buf, 7, 25, 10, 2, PALETTE.wood.shadow);
+  fillRect(buf, 7, 31, 10, 2, PALETTE.wood.shadow);
+
+  // Wooden ladder on front-left
+  fillRect(buf, 9, 21, 1, 16, PALETTE.wood.midtone);
+  fillRect(buf, 13, 21, 1, 16, PALETTE.wood.midtone);
+  for (let ry = 23; ry <= 35; ry += 3) {
+    fillRect(buf, 10, ry, 3, 1, PALETTE.wood.highlight);
+  }
+
+  // Lookout balcony platform + railings
+  drawWoodPlanks(buf, 3, 16, 18, 6);
+  fillRect(buf, 3, 12, 18, 4, PALETTE.wood.midtone);
+  fillRect(buf, 3, 12, 18, 1, PALETTE.wood.highlight);
+  fillRect(buf, 4, 15, 16, 2, PALETTE.wood.shadow);
+  // Corner posts holding roof
+  fillRect(buf, 4, 8, 2, 6, PALETTE.wood.barkMid);
+  fillRect(buf, 18, 8, 2, 6, PALETTE.wood.barkShadow);
+
+  // Peak lantern hanging under roof
+  fillRect(buf, 11, 9, 2, 4, PALETTE.iron.shadow);
+  fillRect(buf, 11, 10, 2, 2, PALETTE.ore.spark);
+
+  // Pitched wooden roof (3/4 top-down)
+  fillPolygon(
+    buf,
+    [
+      [12, 1],
+      [22, 9],
+      [2, 9],
+    ],
+    PALETTE.wood.midtone
+  );
+  fillPolygon(
+    buf,
+    [
+      [12, 1],
+      [12, 9],
+      [2, 9],
+    ],
+    PALETTE.wood.highlight
+  );
+  fillRect(buf, 3, 8, 18, 2, PALETTE.wood.shadow);
+
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
 function createSeasonalOverlays() {
   const snowWall = createBuffer(16, 24);
   drawSnowCap(snowWall, 2, 2, 12, 5);
@@ -1122,6 +1315,22 @@ function createSeasonalOverlays() {
   const snowWheat = createBuffer(18, 18);
   drawSnowCap(snowWheat, 5, 5, 8, 4);
 
+  const snowRoad = createBuffer(16, 16);
+  drawSnowCap(snowRoad, 1, 1, 14, 4);
+
+  const snowBridge = createBuffer(16, 16);
+  drawSnowCap(snowBridge, 0, 1, 16, 3);
+
+  const snowBerry = createBuffer(16, 16);
+  drawSnowCap(snowBerry, 3, 3, 10, 4);
+
+  const snowRuin = createBuffer(32, 32);
+  drawSnowCap(snowRuin, 5, 6, 5, 3);
+  drawSnowCap(snowRuin, 22, 9, 5, 3);
+
+  const snowWatchtower = createBuffer(24, 40);
+  drawSnowCap(snowWatchtower, 5, 3, 14, 6);
+
   const snowCart = createBuffer(48, 32);
   drawSnowCap(snowCart, 19, 5, 24, 5);
 
@@ -1133,6 +1342,12 @@ function createSeasonalOverlays() {
 
   const autumnGround = createBuffer(16, 16);
   drawAutumnLeavesOverlay(autumnGround, 2, 2, 12, 12, 17);
+
+  const autumnRuin = createBuffer(32, 32);
+  drawAutumnLeavesOverlay(autumnRuin, 5, 6, 22, 18, 31);
+
+  const autumnWatchtower = createBuffer(24, 40);
+  drawAutumnLeavesOverlay(autumnWatchtower, 4, 4, 16, 12, 29);
 
   const autumnStall = createBuffer(56, 36);
   drawAutumnLeavesOverlay(autumnStall, 6, 5, 30, 14, 23);
@@ -1146,10 +1361,17 @@ function createSeasonalOverlays() {
     snowCapSmelter: bufferToTexture(snowSmelter),
     snowCapAnvil: bufferToTexture(snowAnvil),
     snowCapWheat: bufferToTexture(snowWheat),
+    snowCapRoad: bufferToTexture(snowRoad),
+    snowCapBridge: bufferToTexture(snowBridge),
+    snowCapBerry: bufferToTexture(snowBerry),
+    snowCapRuin: bufferToTexture(snowRuin),
+    snowCapWatchtower: bufferToTexture(snowWatchtower),
     snowCapCart: bufferToTexture(snowCart),
     snowCapStall: bufferToTexture(snowStall),
     autumnLeavesWall: bufferToTexture(autumnWall),
     autumnLeavesGround: bufferToTexture(autumnGround),
+    autumnLeavesRuin: bufferToTexture(autumnRuin),
+    autumnLeavesWatchtower: bufferToTexture(autumnWatchtower),
     autumnLeavesStall: bufferToTexture(autumnStall),
   };
 }
@@ -1160,9 +1382,15 @@ export function createColonyTextures(): ColonyTextures {
     grassDetail: [createGrassDetail(0), createGrassDetail(1), createGrassDetail(2)],
     stoneTop: createStoneTop(),
     stoneCliffFront: createStoneCliffFront(),
+    waterFrames: [createWaterFrame(0), createWaterFrame(1), createWaterFrame(2)],
+    frozenWater: createFrozenWater(),
     floorWood: createWoodFloor(),
+    bridgeWood: createBridgeWood(),
     farmland: createFarmland(),
     wheatVariants: [0, 1, 2, 3].map((v) => createWheatClump(v)),
+    berryBush: createBerryBush(true),
+    berryBushEmpty: createBerryBush(false),
+    ancientRuin: createAncientRuin(),
     oreDeposit: createOreDeposit(),
     treeSmallTrunk: createTreeSmallTrunk(),
     treeSmallCanopy: createTreeSmallCanopy(),
@@ -1178,6 +1406,8 @@ export function createColonyTextures(): ColonyTextures {
     oven: createOven(),
     smelter: createSmelter(),
     anvil: createAnvil(),
+    watchtower: createWatchtower(),
+    roads: Array.from({ length: 16 }, (_, mask) => createRoadStone(mask)),
     fences: Array.from({ length: 16 }, (_, mask) => createFence(mask)),
     villagerFrames: {
       hana: [0, 1, 2, 3].map((f) => bufferToTexture(createChibiVillagerBuffer('hana', f))),

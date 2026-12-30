@@ -15,6 +15,8 @@ export type PixelIconName =
   | 'cancel'
   | 'wall'
   | 'floor'
+  | 'road'
+  | 'bridge'
   | 'door'
   | 'fence'
   | 'bed'
@@ -24,6 +26,7 @@ export type PixelIconName =
   | 'oven'
   | 'smelter'
   | 'anvil'
+  | 'watchtower'
   | 'lock'
   | 'sun'
   | 'moon'
@@ -241,6 +244,28 @@ function renderIconGlyph(name: PixelIconName) {
           <rect x="3" y="9" width="10" height="1" fill={PALETTE.wood.seam} />
         </>
       );
+    case 'road':
+      return (
+        <>
+          <rect x="2" y="2" width="12" height="12" fill={PALETTE.warmStone.outline} />
+          <rect x="3" y="3" width="10" height="10" fill={PALETTE.warmStone.shadow} />
+          <rect x="3" y="3" width="5" height="4" fill={PALETTE.warmStone.highlight} />
+          <rect x="9" y="3" width="4" height="5" fill={PALETTE.warmStone.midtone} />
+          <rect x="3" y="8" width="6" height="4" fill={PALETTE.warmStone.midtone} />
+          <rect x="10" y="9" width="3" height="4" fill={PALETTE.warmStone.highlight} />
+        </>
+      );
+    case 'bridge':
+      return (
+        <>
+          <rect x="1" y="2" width="14" height="12" fill={PALETTE.water.midtone} />
+          <rect x="1" y="4" width="14" height="8" fill={PALETTE.wood.midtone} />
+          <rect x="1" y="3" width="14" height="2" fill={PALETTE.wood.highlight} />
+          <rect x="1" y="10" width="14" height="2" fill={PALETTE.wood.shadow} />
+          <rect x="5" y="4" width="1" height="7" fill={PALETTE.wood.seam} />
+          <rect x="10" y="4" width="1" height="7" fill={PALETTE.wood.seam} />
+        </>
+      );
     case 'door':
       return (
         <>
@@ -329,6 +354,18 @@ function renderIconGlyph(name: PixelIconName) {
           <rect x="1" y="4" width="14" height="5" fill={PALETTE.iron.outline} />
           <rect x="2" y="5" width="12" height="2" fill={PALETTE.iron.highlight} />
           <rect x="4" y="7" width="8" height="2" fill={PALETTE.iron.midtone} />
+        </>
+      );
+    case 'watchtower':
+      return (
+        <>
+          <rect x="6" y="1" width="4" height="2" fill={PALETTE.wood.highlight} />
+          <rect x="3" y="3" width="10" height="3" fill={PALETTE.wood.midtone} />
+          <rect x="4" y="6" width="8" height="3" fill={PALETTE.wood.barkMid} />
+          <rect x="7" y="6" width="2" height="2" fill={PALETTE.ore.spark} />
+          <rect x="5" y="9" width="2" height="6" fill={PALETTE.wood.shadow} />
+          <rect x="9" y="9" width="2" height="6" fill={PALETTE.wood.shadow} />
+          <rect x="6" y="11" width="4" height="1" fill={PALETTE.wood.midtone} />
         </>
       );
     case 'lock':

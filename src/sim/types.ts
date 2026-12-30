@@ -1,10 +1,36 @@
+export const CHUNK_SIZE = 16;
+export const MIN_CHUNK_COORD = -16;
+export const MAX_CHUNK_COORD = 15;
 export const GRID_WIDTH = 60;
 export const GRID_HEIGHT = 60;
 export const TILE_SIZE = 16;
 
-export type TerrainType = 'grass' | 'stone';
-export type StructureType = 'none' | 'floor_wood' | 'wall_wood' | 'door_wood' | 'farmland';
-export type ResourceType = 'none' | 'tree_large' | 'tree_small' | 'ore_deposit' | 'wheat';
+export type BiomeType = 'MEADOW' | 'DEEP_FOREST' | 'HIGHLANDS' | 'RIVERLANDS';
+
+export interface SerializedChunk {
+  readonly cx: number;
+  readonly cy: number;
+  readonly cells: readonly TileCell[];
+}
+
+export type TerrainType = 'grass' | 'stone' | 'water';
+export type StructureType =
+  | 'none'
+  | 'floor_wood'
+  | 'wall_wood'
+  | 'door_wood'
+  | 'farmland'
+  | 'road_stone'
+  | 'bridge_wood';
+export type ResourceType =
+  | 'none'
+  | 'tree_large'
+  | 'tree_small'
+  | 'ore_deposit'
+  | 'wheat'
+  | 'berry_bush'
+  | 'berry_bush_empty'
+  | 'ancient_ruin';
 export type PropType =
   | 'none'
   | 'bed'
@@ -14,7 +40,8 @@ export type PropType =
   | 'flower_pot'
   | 'oven'
   | 'smelter'
-  | 'anvil';
+  | 'anvil'
+  | 'watchtower';
 
 export interface TileCell {
   readonly x: number;
@@ -39,9 +66,13 @@ export type TaskType =
   | 'chop_tree'
   | 'mine_ore'
   | 'harvest_wheat'
+  | 'gather_berry'
+  | 'explore_ruin'
   | 'build_wall'
   | 'build_door'
   | 'build_floor'
+  | 'build_road'
+  | 'build_bridge'
   | 'build_bed'
   | 'build_crate'
   | 'build_fence'
@@ -50,6 +81,7 @@ export type TaskType =
   | 'build_oven'
   | 'build_smelter'
   | 'build_anvil'
+  | 'build_watchtower'
   | 'plant_wheat'
   | 'cook_bread'
   | 'SMELT_IRON'
@@ -64,6 +96,8 @@ export type ToolMode =
   | 'build_wall'
   | 'build_door'
   | 'build_floor'
+  | 'build_road'
+  | 'build_bridge'
   | 'build_bed'
   | 'build_crate'
   | 'build_fence'
@@ -72,6 +106,7 @@ export type ToolMode =
   | 'build_oven'
   | 'build_smelter'
   | 'build_anvil'
+  | 'build_watchtower'
   | 'deconstruct'
   | 'remove_floor'
   | 'cancel';
@@ -233,6 +268,7 @@ export interface SimSnapshot {
   tierStatus: TierStatus;
   activeTaskCount: number;
   gridRevision: number;
+  fogRevision: number;
   merchantRefreshSeconds: number;
   activeMerchant: MerchantInfo;
   merchantPhase: MerchantPhase;
@@ -241,11 +277,13 @@ export interface SimSnapshot {
   parkingTile: { x: number; y: number };
   tradeOffers: readonly TradeOffer[];
   activeEvent: VillageEvent | null;
+  ruinNotification: { id: number; text: string } | null;
   villagers: readonly VillagerEntity[];
 }
 
 export interface SerializedSimState {
-  version: 1;
+  version: 1 | 2;
+  worldSeed?: number;
   tickCount: number;
   dayCount: number;
   year: number;
@@ -264,6 +302,9 @@ export interface SerializedSimState {
   stockpile: Stockpile;
   merchantTicksLeft: number;
   rotationIndex: number;
-  tiles: readonly TileCell[];
+  dirtyChunks?: readonly SerializedChunk[];
+  fogChunks?: readonly { key: string; bits: string }[];
+  fogAllRevealed?: boolean;
+  tiles?: readonly TileCell[];
   villagers: readonly VillagerEntity[];
 }

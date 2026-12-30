@@ -93,6 +93,19 @@ export const PALETTE = {
     shadow: '#c5d4e2',
     outline: '#98adc2',
   },
+  water: {
+    highlight: '#7fb5c4',
+    midtone: '#528ea3',
+    shadow: '#3e7185',
+    shore: '#8c8062',
+    outline: '#2b4f5e',
+  },
+  frozenWater: {
+    highlight: '#d7e6f0',
+    midtone: '#b4cde0',
+    crack: '#89a8bf',
+    outline: '#68859c',
+  },
   wheat: {
     leafDark: '#567826',
     leafLight: '#739934',

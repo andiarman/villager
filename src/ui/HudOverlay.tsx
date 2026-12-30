@@ -4,6 +4,7 @@ import { useGameStore } from '../store/useGameStore';
 import { BuildPanel } from './BuildPanel';
 import { DevPanel } from './DevPanel';
 import { JobsPanel } from './JobsPanel';
+import { Minimap } from './Minimap';
 import { PixelIcon, type PixelIconName } from './PixelIcons';
 import { PixelButton, PixelPanel, PixelProgressBar } from './PixelUI';
 import { SettingsPanel } from './SettingsPanel';
@@ -64,7 +65,9 @@ export function HudOverlay() {
   const weather = useGameStore((s) => s.weather);
   const weatherWarning = useGameStore((s) => s.weatherWarning);
   const activeEvent = useGameStore((s) => s.activeEvent);
+  const ruinNotification = useGameStore((s) => s.ruinNotification);
   const resolveVillageEvent = useGameStore((s) => s.resolveVillageEvent);
+  const dismissRuinNotification = useGameStore((s) => s.dismissRuinNotification);
   const dismissedWarning = useGameStore((s) => s.dismissedWarning);
   const dismissWarning = useGameStore((s) => s.dismissWarning);
   const population = useGameStore((s) => s.population);
@@ -234,6 +237,8 @@ export function HudOverlay() {
         >
           <PixelIcon name="grid" size={18} />
         </PixelButton>
+
+        <Minimap />
       </div>
 
       {/* Left Vertical Dock: Bangun, Pekerjaan (+badge), Berdagang (+status dot) */}
@@ -277,6 +282,18 @@ export function HudOverlay() {
             <PixelIcon name="storm" size={16} />
             <span>{formatExtremeWarning(lang, weatherWarning)}</span>
             <PixelButton className="close-btn" onClick={dismissWarning}>
+              <PixelIcon name="cross" size={10} />
+            </PixelButton>
+          </PixelPanel>
+        )}
+
+        {ruinNotification && (
+          <PixelPanel className="weather-warning-banner">
+            <PixelIcon name="coins" size={16} />
+            <span>
+              {t.ruinFound}: {ruinNotification.text}
+            </span>
+            <PixelButton className="close-btn" onClick={dismissRuinNotification}>
               <PixelIcon name="cross" size={10} />
             </PixelButton>
           </PixelPanel>

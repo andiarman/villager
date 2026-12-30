@@ -1,12 +1,14 @@
 import type { GridSystem } from './GridSystem';
 import { findPath } from './Pathfinding';
 import type { GridPoint } from './types';
-import type { WorkerFindPathMsg, WorkerGridMsg, WorkerPathResultMsg } from './pathfinding.worker';
+import type { WorkerFindPathMsg, WorkerPathResultMsg } from './pathfinding.worker';
+
+const SLIDING_WINDOW_SIZE = 64;
+const HALF_WINDOW = SLIDING_WINDOW_SIZE / 2;
 
 export class PathfindingClient {
   private worker: Worker | null = null;
   private nextRequestId = 1;
-  private lastSyncedRevision = -1;
   private readonly pending = new Map<number, (path: GridPoint[]) => void>();
 
   constructor() {
@@ -34,25 +36,9 @@ export class PathfindingClient {
     }
   }
 
-  public syncGridIfNeeded(grid: GridSystem, gridRevision: number): void {
-    if (!this.worker || this.lastSyncedRevision === gridRevision) return;
-    this.lastSyncedRevision = gridRevision;
-
-    const w = grid.width;
-    const h = grid.height;
-    const walkable = new Uint8Array(w * h);
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        walkable[y * w + x] = grid.isWalkable(x, y) ? 1 : 0;
-      }
-    }
-    const msg: WorkerGridMsg = { type: 'SET_GRID', width: w, height: h, walkable };
-    this.worker.postMessage(msg, [walkable.buffer]);
-  }
-
   public requestPath(
     grid: GridSystem,
-    gridRevision: number,
+    _gridRevision: number,
     startX: number,
     startY: number,
     goalX: number,
@@ -64,18 +50,36 @@ export class PathfindingClient {
       return;
     }
 
-    this.syncGridIfNeeded(grid, gridRevision);
+    const midX = Math.floor((startX + goalX) / 2);
+    const midY = Math.floor((startY + goalY) / 2);
+    const originX = midX - HALF_WINDOW;
+    const originY = midY - HALF_WINDOW;
+
+    const walkable = new Uint8Array(SLIDING_WINDOW_SIZE * SLIDING_WINDOW_SIZE);
+    for (let ly = 0; ly < SLIDING_WINDOW_SIZE; ly++) {
+      const wy = originY + ly;
+      for (let lx = 0; lx < SLIDING_WINDOW_SIZE; lx++) {
+        const wx = originX + lx;
+        walkable[ly * SLIDING_WINDOW_SIZE + lx] = grid.isWalkable(wx, wy) ? 1 : 0;
+      }
+    }
+
     const requestId = this.nextRequestId++;
     this.pending.set(requestId, onResult);
     const msg: WorkerFindPathMsg = {
       type: 'FIND_PATH',
       requestId,
+      originX,
+      originY,
+      width: SLIDING_WINDOW_SIZE,
+      height: SLIDING_WINDOW_SIZE,
+      walkable,
       startX,
       startY,
       goalX,
       goalY,
     };
-    this.worker.postMessage(msg);
+    this.worker.postMessage(msg, [walkable.buffer]);
   }
 
   public destroy(): void {

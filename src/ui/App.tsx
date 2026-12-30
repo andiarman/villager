@@ -12,6 +12,7 @@ export function App() {
 
   const bindEngine = useGameStore((s) => s.bindEngine);
   const bindPhotoCapturer = useGameStore((s) => s.bindPhotoCapturer);
+  const bindCameraControls = useGameStore((s) => s.bindCameraControls);
   const bindSoundEngine = useGameStore((s) => s.bindSoundEngine);
   const bindPortraits = useGameStore((s) => s.bindPortraits);
   const refreshSaveSlots = useGameStore((s) => s.refreshSaveSlots);
@@ -36,6 +37,10 @@ export function App() {
     const state = useGameStore.getState();
     void renderer.init(state.showGrid, state.proximityHide);
     bindPhotoCapturer(() => renderer.captureVillagePhoto());
+    bindCameraControls(
+      (tx, ty) => renderer.centerOnTile(tx, ty),
+      () => renderer.getViewportTileBounds()
+    );
     renderer.setHoverRoomListener((room) => setHoveredRoom(room));
     renderer.setHoverBedListener((bed) => setHoveredBed(bed));
 
@@ -79,12 +84,22 @@ export function App() {
       bindSoundEngine(null);
       sound.destroy();
       bindPhotoCapturer(null);
+      bindCameraControls(null, null);
       unbind();
       renderer.destroy();
       engine.destroy();
       rendererRef.current = null;
     };
-  }, [bindEngine, bindPhotoCapturer, bindPortraits, bindSoundEngine, refreshSaveSlots, setHoveredBed, setHoveredRoom]);
+  }, [
+    bindCameraControls,
+    bindEngine,
+    bindPhotoCapturer,
+    bindPortraits,
+    bindSoundEngine,
+    refreshSaveSlots,
+    setHoveredBed,
+    setHoveredRoom,
+  ]);
 
   useEffect(() => {
     rendererRef.current?.setGridVisible(showGrid);

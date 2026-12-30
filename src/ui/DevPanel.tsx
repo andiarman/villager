@@ -39,6 +39,7 @@ export function DevPanel() {
   const setDevTransition = useGameStore((s) => s.setDevTransition);
   const setDevWeather = useGameStore((s) => s.setDevWeather);
   const setDevTimeOfDay = useGameStore((s) => s.setDevTimeOfDay);
+  const setDevRevealAllFog = useGameStore((s) => s.setDevRevealAllFog);
   const resetDevOverrides = useGameStore((s) => s.resetDevOverrides);
 
   useEffect(() => {
@@ -132,6 +133,10 @@ export function DevPanel() {
           onChange={(e) => setDevTimeOfDay(Number(e.target.value) / 1440)}
         />
       </div>
+
+      <PixelButton className="dev-reset-btn" onClick={setDevRevealAllFog}>
+        Buka Semua Kabut
+      </PixelButton>
 
       <PixelButton className="dev-reset-btn" onClick={resetDevOverrides}>
         Reset Normal
