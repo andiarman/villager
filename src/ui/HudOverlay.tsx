@@ -90,6 +90,7 @@ export function HudOverlay() {
   const observerMode = useGameStore((s) => s.observerMode);
   const observerPanelOpen = useGameStore((s) => s.observerPanelOpen);
   const followTarget = useGameStore((s) => s.followTarget);
+  const colonyExtinct = useGameStore((s) => s.colonyExtinct);
   const openPanel = useGameStore((s) => s.openPanel);
   const lang = useGameStore((s) => s.lang);
   const hideUI = useGameStore((s) => s.hideUI);
@@ -99,6 +100,7 @@ export function HudOverlay() {
   const toggleObserverMode = useGameStore((s) => s.toggleObserverMode);
   const setObserverPanelOpen = useGameStore((s) => s.setObserverPanelOpen);
   const setFollowTarget = useGameStore((s) => s.setFollowTarget);
+  const reviveColonyPioneers = useGameStore((s) => s.reviveColonyPioneers);
   const togglePanel = useGameStore((s) => s.togglePanel);
   const toggleHideUI = useGameStore((s) => s.toggleHideUI);
 
@@ -339,6 +341,19 @@ export function HudOverlay() {
 
       {/* Top-Center Banners (Below Resource Bar, Never Overlaps Left Rail) */}
       <div className="hud-center-banners">
+        {colonyExtinct && (
+          <PixelPanel className="event-card">
+            <div className="event-title">
+              <PixelIcon name="storm" size={16} />
+              <span>{t.colonyExtinctTitle}</span>
+            </div>
+            <div className="event-body">{t.colonyExtinctDesc}</div>
+            <div className="event-actions">
+              <PixelButton onClick={reviveColonyPioneers}>{t.revivePioneers}</PixelButton>
+            </div>
+          </PixelPanel>
+        )}
+
         {followTarget && (
           <PixelPanel className="weather-warning-banner">
             <PixelIcon name="eye" size={16} />

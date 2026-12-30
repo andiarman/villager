@@ -47,7 +47,8 @@ export type PropType =
   | 'blast_furnace'
   | 'watermill'
   | 'covenant_hall'
-  | 'tribe_banner';
+  | 'tribe_banner'
+  | 'gravestone';
 
 export interface TileCell {
   readonly x: number;
@@ -141,6 +142,16 @@ export type IdleActivity =
 export type CarryItemType = 'wood' | 'ore' | 'wheat' | 'bread' | 'iron';
 export type VillagerVariant = 'hana' | 'budi' | 'eight';
 export type VillagerTrait = 'HARDWORKER' | 'COLD_RESISTANT' | 'FRUGAL' | 'CHEERFUL';
+export type LifeStage = 'CHILD' | 'ADULT' | 'ELDER';
+export type DeathCause = 'starvation' | 'cold' | 'old_age' | 'plague';
+
+export interface DemographicStats {
+  totalBirths: number;
+  deathsStarvation: number;
+  deathsCold: number;
+  deathsOldAge: number;
+  deathsPlague: number;
+}
 
 export type MerchantId = 'pak_budi' | 'mbah_darto' | 'bu_rini' | 'ardi';
 export type MerchantPhase = 'ARRIVING' | 'PARKED' | 'DEPARTING';
@@ -200,6 +211,11 @@ export interface TribeVillager {
   state: 'IDLE' | 'MOVING' | 'WORKING' | 'SLEEPING';
   facing: 'left' | 'right';
   bedTile: { x: number; y: number } | null;
+  ageDays: number;
+  health: number;
+  isSick: boolean;
+  sickTicksRemaining: number;
+  lifeStage: LifeStage;
   workTicks: number;
   carryingItem?: CarryItemType | null;
   emote?: 'work' | 'chat' | 'rest' | 'music' | 'bread' | null;
@@ -293,6 +309,11 @@ export interface VillagerEntity {
   hunger: number; // 0..100
   energy: number; // 0..100
   warmth: number; // 0..100
+  health: number; // 0..100
+  ageDays: number; // 48 days = 1 year
+  lifeStage: LifeStage;
+  isSick: boolean;
+  sickTicksRemaining: number;
   hasIronTool: boolean;
   toolDurability: number; // 0..150
   trait: VillagerTrait;
@@ -375,7 +396,15 @@ export type WeatherType = 'CLEAR' | 'LIGHT_RAIN' | 'LIGHT_SNOW' | ExtremeWeather
 export type SimSpeed = 0 | 1 | 2 | 3 | 5;
 export const TICKS_PER_DAY = 2400;
 
-export type WorldLogKind = 'depletion' | 'inflation' | 'build' | 'diplomacy' | 'expedition';
+export type WorldLogKind =
+  | 'depletion'
+  | 'inflation'
+  | 'build'
+  | 'diplomacy'
+  | 'expedition'
+  | 'birth'
+  | 'death'
+  | 'plague';
 
 export interface WorldLogEntry {
   readonly id: number;
@@ -455,6 +484,8 @@ export interface SimSnapshot {
   totalWorldTrees: number;
   economyHistory: readonly EconomyHistoryPoint[];
   worldLog: readonly WorldLogEntry[];
+  demographicStats: DemographicStats;
+  colonyExtinct: boolean;
   tribes: readonly TribeState[];
   tribeVillagers: readonly TribeVillager[];
   tribeCouriers: readonly TribeCourier[];
@@ -490,6 +521,7 @@ export interface SerializedSimState {
   inflationRate?: number;
   economyHistory?: readonly EconomyHistoryPoint[];
   worldLog?: readonly WorldLogEntry[];
+  demographicStats?: DemographicStats;
   covenantCompleted?: boolean;
   ruinsExploredCount?: number;
   tribes?: readonly TribeState[];

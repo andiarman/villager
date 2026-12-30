@@ -68,6 +68,9 @@ const LOG_BADGE_COLOR: Record<WorldLogKind, string> = {
   build: '#4d7c3f',
   diplomacy: '#4a6b8c',
   expedition: '#7b558a',
+  birth: '#3f8a5b',
+  death: '#635952',
+  plague: '#7a8a32',
 };
 
 export function ObserverPanel() {
@@ -81,6 +84,7 @@ export function ObserverPanel() {
   const globalGoodsIndex = useGameStore((s) => s.globalGoodsIndex);
   const economyHistory = useGameStore((s) => s.economyHistory);
   const worldLog = useGameStore((s) => s.worldLog);
+  const demographicStats = useGameStore((s) => s.demographicStats);
   const lang = useGameStore((s) => s.lang);
 
   if (!observerPanelOpen) return null;
@@ -121,6 +125,22 @@ export function ObserverPanel() {
       <div style={{ fontSize: 12, marginBottom: 8, color: '#3b2618', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
         <div>{t.moneySupply}: <strong>{globalMoneySupply}</strong></div>
         <div>{t.goodsIndex}: <strong>{globalGoodsIndex}</strong></div>
+        <div>{t.totalBirths}: <strong>{demographicStats.totalBirths}</strong></div>
+        <div>
+          {t.totalDeaths}:{' '}
+          <strong>
+            {demographicStats.deathsStarvation +
+              demographicStats.deathsCold +
+              demographicStats.deathsOldAge +
+              demographicStats.deathsPlague}
+          </strong>
+        </div>
+      </div>
+      <div style={{ fontSize: 11, marginBottom: 8, color: '#5c3d24', display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+        <span>{t.deathStarvation}: {demographicStats.deathsStarvation}</span>
+        <span>{t.deathCold}: {demographicStats.deathsCold}</span>
+        <span>{t.deathOldAge}: {demographicStats.deathsOldAge}</span>
+        <span>{t.deathPlague}: {demographicStats.deathsPlague}</span>
       </div>
 
       <MiniLineChart

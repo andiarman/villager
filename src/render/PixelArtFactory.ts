@@ -64,6 +64,7 @@ export interface ColonyTextures {
   merchantStalls: Record<MerchantId, [Texture, Texture]>;
   tribeBanners: Record<TribeId, Texture>;
   tribeVillagerFrames: Record<TribeId, Texture[]>;
+  gravestone: Texture;
   carryItems: Record<CarryItemType, Texture>;
   emoteBubbles: Record<'chat' | 'heart' | 'work' | 'bread' | 'warm' | 'music', Texture>;
   idleBubble: Texture;
@@ -1614,6 +1615,20 @@ function createEmoteBubble(kind: 'chat' | 'heart' | 'work' | 'bread' | 'warm' | 
   return bufferToTexture(buf);
 }
 
+function createGravestone(): Texture {
+  const buf = createBuffer(12, 16);
+  drawContactShadow(buf, 6, 14, 5, 2);
+  fillRect(buf, 2, 12, 8, 2, PALETTE.warmStone.shadow);
+  fillRect(buf, 3, 5, 6, 7, PALETTE.warmStone.midtone);
+  fillRect(buf, 4, 3, 4, 2, PALETTE.warmStone.highlight);
+  fillRect(buf, 3, 5, 2, 6, PALETTE.warmStone.highlight);
+  fillRect(buf, 7, 6, 2, 6, PALETTE.warmStone.shadow);
+  fillRect(buf, 6, 7, 1, 4, PALETTE.warmStone.outline);
+  fillRect(buf, 5, 8, 3, 1, PALETTE.warmStone.outline);
+  applyColoredOutline(buf, PALETTE.warmStone.outline);
+  return bufferToTexture(buf);
+}
+
 function createTribeBanner(id: TribeId): Texture {
   const buf = createBuffer(16, 24);
   drawContactShadow(buf, 8, 22, 5, 2, 85);
@@ -1802,6 +1817,7 @@ export function createColonyTextures(): ColonyTextures {
       penempa: createTribeBanner('penempa'),
       hilir: createTribeBanner('hilir'),
     },
+    gravestone: createGravestone(),
     tribeVillagerFrames: {
       rimba: [0, 1, 2, 3].map((f) => createTribeVillagerFrame('rimba', f)),
       penempa: [0, 1, 2, 3].map((f) => createTribeVillagerFrame('penempa', f)),

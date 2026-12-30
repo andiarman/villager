@@ -19,9 +19,12 @@ import {
   TICKS_PER_DAY,
   type BedHoverInfo,
   type CarryItemType,
+  type DeathCause,
+  type DemographicStats,
   type GuildId,
   type IdleActivity,
   JobCategory,
+  type LifeStage,
   SeasonType,
   SerializedSimState,
   SimSnapshot,
@@ -60,7 +63,12 @@ const RECRUIT_NAMES: { name: string; variant: 'hana' | 'budi' | 'eight' }[] = [
   { name: 'Raka', variant: 'budi' },
   { name: 'Dewi', variant: 'hana' },
   { name: 'Tono', variant: 'eight' },
+  { name: 'Laras', variant: 'hana' },
+  { name: 'Bagas', variant: 'budi' },
+  { name: 'Nadia', variant: 'hana' },
+  { name: 'Wira', variant: 'eight' },
 ];
+const DAYS_PER_YEAR = 48;
 
 const TOOL_COST: Partial<
   Record<
@@ -136,6 +144,13 @@ export class SimulationEngine {
   private merchantTicksLeft = MERCHANT_ROTATION_TICKS;
   private recruitCounter = 0;
   private socialHappinessBonus = 0;
+  private demographicStats: DemographicStats = {
+    totalBirths: 0,
+    deathsStarvation: 0,
+    deathsCold: 0,
+    deathsOldAge: 0,
+    deathsPlague: 0,
+  };
   private devLockTime = false;
   private readonly berryRegrowList: { x: number; y: number; daysLeft: number }[] = [];
   private ruinNotification: { id: number; text: string } | null = null;
@@ -172,6 +187,11 @@ export class SimulationEngine {
       hunger: 85,
       energy: 95,
       warmth: 95,
+      health: 100,
+      ageDays: 22 * DAYS_PER_YEAR,
+      lifeStage: 'ADULT',
+      isSick: false,
+      sickTicksRemaining: 0,
       hasIronTool: false,
       toolDurability: 0,
       trait: 'CHEERFUL',
@@ -196,6 +216,11 @@ export class SimulationEngine {
       hunger: 80,
       energy: 90,
       warmth: 95,
+      health: 100,
+      ageDays: 28 * DAYS_PER_YEAR,
+      lifeStage: 'ADULT',
+      isSick: false,
+      sickTicksRemaining: 0,
       hasIronTool: false,
       toolDurability: 0,
       trait: 'COLD_RESISTANT',
@@ -220,6 +245,11 @@ export class SimulationEngine {
       hunger: 90,
       energy: 92,
       warmth: 95,
+      health: 100,
+      ageDays: 34 * DAYS_PER_YEAR,
+      lifeStage: 'ADULT',
+      isSick: false,
+      sickTicksRemaining: 0,
       hasIronTool: false,
       toolDurability: 0,
       trait: 'HARDWORKER',
@@ -396,6 +426,16 @@ export class SimulationEngine {
     this.notify();
   }
 
+  public reviveColonyPioneers(): void {
+    if (this.world.entities.length > 0) return;
+    this.stockpile.bread = Math.max(this.stockpile.bread, 8);
+    this.stockpile.wood = Math.max(this.stockpile.wood, 12);
+    this.spawnVillagerEntity('ADULT', 22 * DAYS_PER_YEAR, { x: 28.5, y: 36.5 });
+    this.spawnVillagerEntity('ADULT', 25 * DAYS_PER_YEAR, { x: 30.5, y: 36.5 });
+    this.economySystem.addLog(this.dayCount, 'birth', 'Perintis baru tiba untuk membangkitkan kembali desa!');
+    this.notify();
+  }
+
   public setCameraFocus(tileX: number, tileY: number): void {
     this.cameraFocusX = tileX;
     this.cameraFocusY = tileY;
@@ -467,7 +507,7 @@ export class SimulationEngine {
         if (t.prop === 'bed') beds++;
       }
       if (this.world.entities.length < maxV && beds > this.world.entities.length) {
-        this.spawnRecruitVillager();
+        this.spawnVillagerEntity('ADULT', 24 * DAYS_PER_YEAR, { x: 28.5, y: 36.5 });
       } else {
         this.stockpile.coins += 18;
         this.emitSound('coin');
@@ -853,7 +893,13 @@ export class SimulationEngine {
           }
           if (regrew) this.gridRevision++;
         }
-        this.tryRecruitVillager();
+        this.runDailyDemographics();
+        this.tribeSystem.tickDailyDemographics(
+          this.grid,
+          this.dayCount,
+          this.demographicStats,
+          (kind, text) => this.economySystem.addLog(this.dayCount, kind, text)
+        );
         this.economySystem.evaluateInstant(
           this.stockpile,
           this.tribeSystem.tribes,
@@ -916,9 +962,15 @@ export class SimulationEngine {
     }
     this.tribeSystem.tickRegionalCaravans(this.grid, deltaTick);
 
-    for (const villager of this.world.entities) {
+    const activeVillagers = [...this.world.entities];
+    const sliceSlot = this.tickCount % 10;
+    for (let i = 0; i < activeVillagers.length; i++) {
+      const villager = activeVillagers[i];
+      if (!this.world.entities.includes(villager)) continue;
       this.updateVillagerNeeds(villager, deltaTick);
-      this.updateVillagerAI(villager, deltaTick);
+      if (!this.world.entities.includes(villager)) continue;
+      const allowNewDecision = activeVillagers.length <= 12 || i % 10 === sliceSlot;
+      this.updateVillagerAI(villager, deltaTick, allowNewDecision);
     }
     if (this.tickCount % 30 === 0 && this.autoMaintainEnabled) {
       this.runAutoMaintain();
@@ -1170,7 +1222,8 @@ export class SimulationEngine {
     if (v.idleCooldownTicks && v.idleCooldownTicks > 0) {
       v.idleCooldownTicks = Math.max(0, v.idleCooldownTicks - deltaTick);
     }
-    const hungerMult = v.trait === 'FRUGAL' ? 0.75 : 1.0;
+    const stageHungerMult = v.lifeStage === 'CHILD' ? 0.6 : 1.0;
+    const hungerMult = (v.trait === 'FRUGAL' ? 0.75 : 1.0) * stageHungerMult;
     v.hunger = Math.max(0, v.hunger - 0.01 * hungerMult * deltaTick);
     const vx = Math.floor(v.position.x);
     const vy = Math.floor(v.position.y);
@@ -1225,6 +1278,43 @@ export class SimulationEngine {
         this.stockpile.wheat -= 1;
         v.hunger = Math.min(100, v.hunger + 25);
       }
+    }
+
+    // Health, sickness, and mortality
+    let cause: DeathCause | null = null;
+    if (v.hunger <= 0) {
+      v.health = Math.max(0, v.health - 0.15 * deltaTick);
+      cause = 'starvation';
+    }
+    if (v.warmth <= 0) {
+      v.health = Math.max(0, v.health - 0.2 * deltaTick);
+      cause = cause ?? 'cold';
+    }
+    if (v.isSick) {
+      v.health = Math.max(0, v.health - 0.08 * deltaTick);
+      cause = cause ?? 'plague';
+      const healRate = inRoom !== null && v.hunger > 50 ? 2.0 : 1.0;
+      v.sickTicksRemaining -= deltaTick * healRate;
+      if (v.sickTicksRemaining <= 0) {
+        v.isSick = false;
+        v.sickTicksRemaining = 0;
+      } else if (this.tickCount % 20 === 0) {
+        for (const other of this.world.entities) {
+          if (other.id === v.id || other.isSick) continue;
+          if (Math.hypot(other.position.x - v.position.x, other.position.y - v.position.y) <= 3.0) {
+            if (((this.tickCount + other.name.length) % 100) < 12) {
+              other.isSick = true;
+              other.sickTicksRemaining = 500;
+            }
+          }
+        }
+      }
+    } else if (v.hunger > 60 && v.warmth > 50) {
+      v.health = Math.min(100, v.health + 0.05 * deltaTick);
+    }
+
+    if (v.health <= 0 && cause) {
+      this.killVillager(v, cause);
     }
   }
 
@@ -1335,33 +1425,107 @@ export class SimulationEngine {
     };
   }
 
-  private tryRecruitVillager(): void {
-    const maxV = getMaxVillagersForTier(this.villageTier);
-    if (this.world.entities.length >= maxV) return;
-    let beds = 0;
-    for (const tile of this.grid.getAllTiles()) {
-      if (tile.prop === 'bed' && !tile.tribeOwnerId) beds++;
+  private runDailyDemographics(): void {
+    // 1. Aging & Old Age mortality
+    for (const v of [...this.world.entities]) {
+      v.ageDays += 1;
+      if (v.ageDays < 12 * DAYS_PER_YEAR) v.lifeStage = 'CHILD';
+      else if (v.ageDays >= 55 * DAYS_PER_YEAR) v.lifeStage = 'ELDER';
+      else v.lifeStage = 'ADULT';
+
+      if (v.ageDays > 60 * DAYS_PER_YEAR) {
+        const yearsOver = (v.ageDays - 60 * DAYS_PER_YEAR) / DAYS_PER_YEAR;
+        const deathChance = 0.03 + yearsOver * 0.025;
+        const roll = ((this.tickCount + v.ageDays * 13 + v.name.length * 7) % 100) / 100;
+        if (roll < deathChance) {
+          this.killVillager(v, 'old_age');
+        }
+      }
     }
-    const needsHappy = this.world.entities.length >= 5 ? this.computeHappiness() >= 70 : true;
-    if (beds > this.world.entities.length && needsHappy && this.stockpile.bread >= 2) {
-      this.spawnRecruitVillager();
+
+    // 2. Overpopulation Plague
+    const pop = this.world.entities.length;
+    if (pop > 25 && this.stockpile.bread < pop) {
+      const plagueRoll = (this.tickCount + this.dayCount * 17) % 100;
+      if (plagueRoll < 18) {
+        const healthy = this.world.entities.filter((v) => !v.isSick);
+        if (healthy.length > 0) {
+          const victim = healthy[(this.dayCount + healthy.length) % healthy.length];
+          victim.isSick = true;
+          victim.sickTicksRemaining = 600;
+          this.economySystem.addLog(
+            this.dayCount,
+            'plague',
+            `Wabah penyakit menjangkiti ${victim.name} karena kepadatan!`
+          );
+        }
+      }
+    }
+
+    // 3. Natural Birth & Migration
+    const maxV = getMaxVillagersForTier(this.villageTier);
+    if (pop >= maxV) return;
+
+    let beds = 0;
+    let birthSpot: { x: number; y: number } | null = null;
+    for (const tile of this.grid.getAllTiles()) {
+      if (tile.prop === 'bed' && !tile.tribeOwnerId) {
+        beds++;
+        if (!birthSpot) birthSpot = { x: tile.x + 0.5, y: tile.y + 0.5 };
+      }
+    }
+    if (beds <= pop) return;
+
+    const happiness = this.computeHappiness();
+    if (pop > 0 && this.stockpile.bread >= pop * 4 && happiness >= 65) {
+      const birthRoll = (this.dayCount * 31 + pop * 7) % 100;
+      if (birthRoll < 38) {
+        const child = this.spawnVillagerEntity('CHILD', 0, birthSpot ?? { x: 28.5, y: 31.5 });
+        this.demographicStats.totalBirths += 1;
+        this.economySystem.addLog(
+          this.dayCount,
+          'birth',
+          `Kelahiran baru: ${child.name} lahir di desa!`
+        );
+        return;
+      }
+    }
+
+    const needsHappy = pop >= 5 ? happiness >= 70 : true;
+    if (needsHappy && this.stockpile.bread >= Math.max(2, pop * 2)) {
+      const ageYrs = 18 + ((this.dayCount + this.recruitCounter) % 15);
+      this.spawnVillagerEntity('ADULT', ageYrs * DAYS_PER_YEAR, { x: 28.5, y: 36.5 });
     }
   }
 
-  private spawnRecruitVillager(): void {
+  private spawnVillagerEntity(
+    lifeStage: LifeStage,
+    ageDays: number,
+    pos: { x: number; y: number }
+  ): VillagerEntity {
     const template = RECRUIT_NAMES[this.recruitCounter % RECRUIT_NAMES.length];
     const trait = TRAITS_POOL[(this.recruitCounter + this.dayCount) % TRAITS_POOL.length];
     this.recruitCounter++;
-    this.world.add({
+    const entity: VillagerEntity = {
       id: `villager_${this.tickCount}_${this.recruitCounter}`,
       name: template.name,
       variant: template.variant,
-      position: { x: 28.5, y: 36.5 },
-      skills: { build: 2, farm: 2, gather: 3, cook: 1 },
+      position: { ...pos },
+      skills: {
+        build: lifeStage === 'CHILD' ? 1 : 2,
+        farm: lifeStage === 'CHILD' ? 1 : 2,
+        gather: lifeStage === 'CHILD' ? 1 : 3,
+        cook: 1,
+      },
       priorities: { build: true, farm: true, gather: true, cook: false },
       hunger: 85,
       energy: 95,
       warmth: 95,
+      health: 100,
+      ageDays,
+      lifeStage,
+      isSick: false,
+      sickTicksRemaining: 0,
       hasIronTool: false,
       toolDurability: 0,
       trait,
@@ -1374,8 +1538,46 @@ export class SimulationEngine {
       sleepTarget: null,
       warmTarget: null,
       path: [],
-    });
+    };
+    this.world.add(entity);
     this.emitSound('recruit');
+    return entity;
+  }
+
+  private killVillager(v: VillagerEntity, cause: DeathCause): void {
+    if (v.currentTaskId) {
+      this.taskManager.releaseTask(v.currentTaskId);
+      v.currentTaskId = null;
+    }
+    const tx = Math.floor(v.position.x);
+    const ty = Math.floor(v.position.y);
+    for (const tile of this.grid.getAllTiles()) {
+      if (tile.prop === 'bed' && tile.bedOwnerId === v.id) {
+        this.grid.setBedOwner(tile.x, tile.y, null);
+      }
+    }
+    const cur = this.grid.getTile(tx, ty);
+    if (cur && cur.terrain !== 'water' && cur.prop === 'none' && cur.structure !== 'wall_wood' && cur.structure !== 'door_wood') {
+      this.grid.setProp(tx, ty, 'gravestone');
+      this.gridRevision++;
+    }
+
+    if (cause === 'starvation') this.demographicStats.deathsStarvation++;
+    else if (cause === 'cold') this.demographicStats.deathsCold++;
+    else if (cause === 'old_age') this.demographicStats.deathsOldAge++;
+    else this.demographicStats.deathsPlague++;
+
+    const reasonText =
+      cause === 'starvation'
+        ? 'kelaparan'
+        : cause === 'cold'
+          ? 'kedinginan'
+          : cause === 'old_age'
+            ? 'usia tua'
+            : 'wabah penyakit';
+    this.economySystem.addLog(this.dayCount, 'death', `${v.name} meninggal karena ${reasonText}.`);
+    this.socialHappinessBonus = Math.max(-20, this.socialHappinessBonus - 8);
+    this.world.remove(v);
   }
 
   private updateSocialInteractions(): void {
@@ -1400,7 +1602,7 @@ export class SimulationEngine {
     }
   }
 
-  private updateVillagerAI(v: VillagerEntity, deltaTick: number): void {
+  private updateVillagerAI(v: VillagerEntity, deltaTick: number, allowNewDecision = true): void {
     const wantsSleep = (this.isNightTime() && v.energy < 80) || v.energy <= 20;
 
     if (v.taskState === 'WARMING') {
@@ -1468,7 +1670,7 @@ export class SimulationEngine {
     }
 
     if (v.taskState === 'IDLE') {
-      if (v.isWaitingPath || this.tickCount < v.chattingUntilTick) {
+      if (!allowNewDecision || v.isWaitingPath || this.tickCount < v.chattingUntilTick) {
         return;
       }
       if (wantsSleep) {
@@ -1689,7 +1891,8 @@ export class SimulationEngine {
       const dist = Math.hypot(dx, dy);
       const underfoot = this.grid.getTile(Math.floor(v.position.x), Math.floor(v.position.y));
       const roadMult = underfoot?.structure === 'road_stone' ? 1.3 : 1.0;
-      const stepDist = VILLAGER_SPEED_TILES_PER_TICK * roadMult * deltaTick;
+      const stageMult = v.lifeStage === 'ELDER' ? 0.8 : 1.0;
+      const stepDist = VILLAGER_SPEED_TILES_PER_TICK * roadMult * stageMult * deltaTick;
 
       if (dist <= stepDist) {
         v.position.x = next.x;
@@ -2212,6 +2415,7 @@ export class SimulationEngine {
       inflationRate: this.economySystem.inflationRate,
       economyHistory: this.economySystem.exportState().history,
       worldLog: this.economySystem.exportState().worldLog,
+      demographicStats: { ...this.demographicStats },
       covenantCompleted: this.covenantCompleted,
       ruinsExploredCount: this.ruinsExploredCount,
       ...this.tribeSystem.exportTribes(),
@@ -2264,6 +2468,9 @@ export class SimulationEngine {
     this.observerMode = saved.observerMode ?? false;
     this.marketSaturation = saved.marketSaturation ? { ...saved.marketSaturation } : {};
     this.economySystem.importState(saved.inflationRate, saved.economyHistory, saved.worldLog);
+    this.demographicStats = saved.demographicStats
+      ? { ...saved.demographicStats }
+      : { totalBirths: 0, deathsStarvation: 0, deathsCold: 0, deathsOldAge: 0, deathsPlague: 0 };
     this.covenantCompleted = saved.covenantCompleted ?? false;
     this.ruinsExploredCount = saved.ruinsExploredCount ?? 0;
     Object.assign(this.stockpile, {
@@ -2315,6 +2522,11 @@ export class SimulationEngine {
         v.hunger = match.hunger ?? 85;
         v.energy = match.energy ?? 90;
         v.warmth = match.warmth ?? 95;
+        v.health = match.health ?? 100;
+        v.ageDays = match.ageDays ?? 25 * DAYS_PER_YEAR;
+        v.lifeStage = match.lifeStage ?? 'ADULT';
+        v.isSick = match.isSick ?? false;
+        v.sickTicksRemaining = match.sickTicksRemaining ?? 0;
         v.hasIronTool = match.hasIronTool ?? false;
         v.toolDurability = match.toolDurability ?? (v.hasIronTool ? 150 : 0);
         v.trait = match.trait ?? 'HARDWORKER';
@@ -2415,6 +2627,8 @@ export class SimulationEngine {
       totalWorldTrees: this.countWorldTrees(),
       economyHistory: this.economySystem.history,
       worldLog: this.economySystem.worldLog,
+      demographicStats: { ...this.demographicStats },
+      colonyExtinct: this.world.entities.length === 0,
       tribes: this.tribeSystem.tribes.map((t) => ({
         ...t,
         homeTile: { ...t.homeTile },

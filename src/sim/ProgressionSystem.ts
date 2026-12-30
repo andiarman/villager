@@ -3,15 +3,15 @@ import type { RoomInfo, Stockpile, TierRequirement, TierStatus, VillagerEntity }
 export function getMaxVillagersForTier(tier: number): number {
   switch (tier) {
     case 1:
-      return 5;
+      return 12;
     case 2:
-      return 9;
-    case 3:
-      return 16;
-    case 4:
       return 28;
+    case 3:
+      return 55;
+    case 4:
+      return 100;
     default:
-      return 40;
+      return 150;
   }
 }
 

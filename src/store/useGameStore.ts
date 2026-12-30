@@ -3,6 +3,7 @@ import type { SoundEngine } from '../audio/SoundEngine';
 import type { SimulationEngine } from '../sim/SimulationEngine';
 import type {
   BedHoverInfo,
+  DemographicStats,
   EconomyHistoryPoint,
   ExtremeWeatherType,
   FollowTarget,
@@ -82,6 +83,8 @@ interface GameUIState {
   totalWorldTrees: number;
   economyHistory: readonly EconomyHistoryPoint[];
   worldLog: readonly WorldLogEntry[];
+  demographicStats: DemographicStats;
+  colonyExtinct: boolean;
   ruinsExploredCount: number;
   victoryDismissed: boolean;
   tribes: readonly TribeState[];
@@ -138,6 +141,7 @@ interface GameUIState {
   toggleObserverMode: () => void;
   setObserverPanelOpen: (open: boolean) => void;
   setFollowTarget: (target: FollowTarget) => void;
+  reviveColonyPioneers: () => void;
   queueCookBread: () => void;
   queueSmeltIron: () => void;
   queueCraftTool: () => void;
@@ -227,6 +231,14 @@ export const useGameStore = create<GameUIState>((set, get) => ({
   totalWorldTrees: 0,
   economyHistory: [],
   worldLog: [],
+  demographicStats: {
+    totalBirths: 0,
+    deathsStarvation: 0,
+    deathsCold: 0,
+    deathsOldAge: 0,
+    deathsPlague: 0,
+  },
+  colonyExtinct: false,
   ruinsExploredCount: 0,
   victoryDismissed: false,
   tribes: [],
@@ -300,6 +312,8 @@ export const useGameStore = create<GameUIState>((set, get) => ({
         totalWorldTrees: snap.totalWorldTrees,
         economyHistory: snap.economyHistory,
         worldLog: snap.worldLog,
+        demographicStats: snap.demographicStats,
+        colonyExtinct: snap.colonyExtinct,
         ruinsExploredCount: snap.ruinsExploredCount,
         tribes: snap.tribes,
         tribeVillagers: snap.tribeVillagers,
@@ -366,6 +380,10 @@ export const useGameStore = create<GameUIState>((set, get) => ({
 
   setFollowTarget: (target) => {
     set({ followTarget: target });
+  },
+
+  reviveColonyPioneers: () => {
+    get().engine?.reviveColonyPioneers();
   },
 
   setSfxVolume: (vol) => {

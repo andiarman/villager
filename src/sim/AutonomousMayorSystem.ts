@@ -207,7 +207,7 @@ export class AutonomousMayorSystem {
       this.tryPlanExplore(ctx);
     }
     if (
-      ctx.outposts.length < 2 &&
+      ctx.outposts.length < 12 &&
       ctx.stockpile.wood >= 6 &&
       ctx.stockpile.ore >= 4 &&
       ctx.stockpile.ironIngot >= 1
@@ -264,7 +264,7 @@ export class AutonomousMayorSystem {
   }
 
   private tryPlanHouse(ctx: MayorContext): boolean {
-    for (let r = 8; r <= 22; r += 2) {
+    for (let r = 8; r <= 44; r += 2) {
       for (let angleIdx = 0; angleIdx < 12; angleIdx++) {
         const angle = (angleIdx / 12) * Math.PI * 2;
         const bx = Math.round(30 + Math.cos(angle) * r);

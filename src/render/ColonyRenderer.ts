@@ -1366,6 +1366,11 @@ export class ColonyRenderer {
       autumnBanner.anchor.set(0.5, 1);
       autumnBanner.position.set(basePx + TILE_SIZE / 2, basePy - 12);
       autumnContainer.addChild(autumnBanner);
+    } else if (tile.prop === 'gravestone') {
+      const snowGrave = new Sprite(this.textures.seasonal.snowCapProp);
+      snowGrave.anchor.set(0.5, 1);
+      snowGrave.position.set(basePx + TILE_SIZE / 2, basePy - 10);
+      snowContainer.addChild(snowGrave);
     }
 
     if (
@@ -1842,11 +1847,34 @@ export class ColonyRenderer {
       tb.position.set(basePx + TILE_SIZE / 2, basePy);
       tb.zIndex = basePy;
       ySprites.push(tb);
+    } else if (tile.prop === 'gravestone') {
+      const gs = new Sprite(this.textures.gravestone);
+      gs.anchor.set(0.5, 1);
+      gs.position.set(basePx + TILE_SIZE / 2, basePy);
+      gs.zIndex = basePy;
+      ySprites.push(gs);
     }
   }
 
   private syncVillagerEntities(): void {
     if (!this.textures) return;
+    const aliveIds = new Set<string>();
+    for (const v of this.engine.world.entities) {
+      aliveIds.add(v.id);
+    }
+    for (const [id, vis] of this.villagerVisuals.entries()) {
+      if (!aliveIds.has(id)) {
+        vis.sprite.destroy();
+        vis.carrySprite.destroy();
+        vis.label.destroy();
+        vis.idleBubble.destroy();
+        vis.sleepBubble.destroy();
+        vis.coldBubble.destroy();
+        vis.chatBubble.destroy();
+        vis.emoteSprite.destroy();
+        this.villagerVisuals.delete(id);
+      }
+    }
     for (const v of this.engine.world.entities) {
       if (this.villagerVisuals.has(v.id)) continue;
 
@@ -2002,6 +2030,13 @@ export class ColonyRenderer {
       }
 
       vis.sprite.visible = true;
+      const sc = npc.lifeStage === 'CHILD' ? 0.78 : 1.0;
+      vis.sprite.scale.set(sc);
+      vis.sprite.tint = npc.isSick
+        ? 0xb8e0a8
+        : npc.lifeStage === 'ELDER'
+          ? 0xe8e4dc
+          : 0xffffff;
       const frame = npc.state === 'MOVING' ? walkFrame : 0;
       vis.sprite.texture = this.textures.tribeVillagerFrames[npc.tribeId][frame];
       const px = Math.round(npc.x * TILE_SIZE);
@@ -2316,6 +2351,37 @@ export class ColonyRenderer {
       const isSleeping = v.taskState === 'SLEEPING' && v.sleepTarget !== null;
       const bedBaseY = isSleeping && v.sleepTarget ? (Math.floor(v.sleepTarget.y) + 1) * TILE_SIZE : 0;
       const py = isSleeping ? bedBaseY - 8 : Math.round(v.position.y * TILE_SIZE);
+
+      const bounds = this.camera?.getViewportWorldBounds(
+        this.hostElement.clientWidth,
+        this.hostElement.clientHeight
+      );
+      const inView =
+        !bounds ||
+        (px >= bounds.minX - 32 &&
+          px <= bounds.maxX + 32 &&
+          py >= bounds.minY - 32 &&
+          py <= bounds.maxY + 32);
+
+      vis.sprite.visible = inView;
+      if (!inView) {
+        vis.carrySprite.visible = false;
+        vis.label.visible = false;
+        vis.idleBubble.visible = false;
+        vis.sleepBubble.visible = false;
+        vis.coldBubble.visible = false;
+        vis.chatBubble.visible = false;
+        vis.emoteSprite.visible = false;
+        continue;
+      }
+
+      const scale = v.lifeStage === 'CHILD' ? 0.78 : 1.0;
+      vis.sprite.scale.set(scale);
+      vis.sprite.tint = v.isSick
+        ? 0xb8e0a8
+        : v.lifeStage === 'ELDER'
+          ? 0xe8e4dc
+          : 0xffffff;
 
       vis.sprite.position.set(px, py);
       vis.sprite.zIndex = isSleeping ? bedBaseY - 2 : py;

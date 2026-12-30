@@ -7,6 +7,7 @@ import {
 } from './TribeSettlementBuilder';
 import type {
   ActiveRumor,
+  DemographicStats,
   RegionalCaravan,
   Stockpile,
   StockpileKey,
@@ -15,6 +16,7 @@ import type {
   TribeState,
   TribeStockpile,
   TribeVillager,
+  WorldLogKind,
 } from './types';
 
 export interface TribeTradeOffer {
@@ -208,6 +210,7 @@ export class TribeSystem {
     for (let i = 0; i < count; i++) {
       const idx = this.npcCounter++;
       const bed = beds[i % Math.max(1, beds.length)] ?? tribe.homeTile;
+      const ageYrs = 18 + ((idx * 7) % 24);
       this.tribeVillagers.push({
         id: `tnpc_${tribe.id}_${idx}`,
         tribeId: tribe.id,
@@ -219,6 +222,11 @@ export class TribeSystem {
         state: 'IDLE',
         facing: 'right',
         bedTile: bed ? { ...bed } : null,
+        ageDays: ageYrs * 48,
+        health: 100,
+        isSick: false,
+        sickTicksRemaining: 0,
+        lifeStage: 'ADULT',
         workTicks: 0,
       });
     }
@@ -1127,6 +1135,11 @@ export class TribeSystem {
     if (savedNpcs && savedNpcs.length > 0) {
       this.tribeVillagers = savedNpcs.map((v) => ({
         ...v,
+        ageDays: v.ageDays ?? 24 * 48,
+        health: v.health ?? 100,
+        isSick: v.isSick ?? false,
+        sickTicksRemaining: v.sickTicksRemaining ?? 0,
+        lifeStage: v.lifeStage ?? 'ADULT',
         bedTile: v.bedTile ? { ...v.bedTile } : null,
       }));
       this.npcCounter = this.tribeVillagers.length + 1;
@@ -1141,5 +1154,113 @@ export class TribeSystem {
       this.spawnInitialCaravans();
     }
     this.activeRumor = savedRumor ? { ...savedRumor } : null;
+  }
+
+  public tickDailyDemographics(
+    grid: GridSystem,
+    dayCount: number,
+    stats: DemographicStats,
+    addLog: (kind: WorldLogKind, text: string) => void
+  ): void {
+    const DAYS_PER_YEAR = 48;
+    const toRemove = new Set<string>();
+
+    for (const v of this.tribeVillagers) {
+      v.ageDays += 1;
+      if (v.ageDays < 12 * DAYS_PER_YEAR) v.lifeStage = 'CHILD';
+      else if (v.ageDays >= 55 * DAYS_PER_YEAR) v.lifeStage = 'ELDER';
+      else v.lifeStage = 'ADULT';
+
+      const tribe = this.getTribe(v.tribeId);
+      if (!tribe) continue;
+
+      if (tribe.stockpile.bread <= 0) {
+        v.health = Math.max(0, v.health - 24);
+        if (v.health <= 0) {
+          toRemove.add(v.id);
+          stats.deathsStarvation++;
+          this.placeTribeGravestone(grid, v);
+          addLog('death', `${v.name} (${tribe.name}) meninggal karena kelaparan.`);
+          continue;
+        }
+      } else if (v.isSick) {
+        v.health = Math.max(0, v.health - 12);
+        v.sickTicksRemaining -= 240;
+        if (v.sickTicksRemaining <= 0) v.isSick = false;
+        if (v.health <= 0) {
+          toRemove.add(v.id);
+          stats.deathsPlague++;
+          this.placeTribeGravestone(grid, v);
+          addLog('death', `${v.name} (${tribe.name}) meninggal karena wabah.`);
+          continue;
+        }
+      } else {
+        v.health = Math.min(100, v.health + 10);
+      }
+
+      if (v.ageDays > 60 * DAYS_PER_YEAR) {
+        const roll = ((dayCount * 19 + v.ageDays + v.name.length) % 100) / 100;
+        if (roll < 0.04) {
+          toRemove.add(v.id);
+          stats.deathsOldAge++;
+          this.placeTribeGravestone(grid, v);
+          addLog('death', `${v.name} (${tribe.name}) meninggal karena usia tua.`);
+        }
+      }
+    }
+
+    if (toRemove.size > 0) {
+      this.tribeVillagers = this.tribeVillagers.filter((v) => !toRemove.has(v.id));
+    }
+
+    // Per-tribe births & plague (soft cap 50 per tribe = 150 total)
+    for (const tribe of this.tribes) {
+      const members = this.tribeVillagers.filter((v) => v.tribeId === tribe.id);
+      if (members.length > 25 && tribe.stockpile.bread < members.length) {
+        if ((dayCount + tribe.id.length) % 5 === 0 && members.length > 0) {
+          const target = members[dayCount % members.length];
+          if (!target.isSick) {
+            target.isSick = true;
+            target.sickTicksRemaining = 720;
+            addLog('plague', `Wabah kepadatan muncul di ${tribe.name}!`);
+          }
+        }
+      }
+      if (members.length < 50 && tribe.stockpile.bread >= Math.max(12, members.length * 3)) {
+        if ((dayCount + tribe.id.length * 3) % 3 === 0) {
+          const idx = this.npcCounter++;
+          const names = TRIBE_NAMES[tribe.id];
+          const childName = names[idx % names.length];
+          this.tribeVillagers.push({
+            id: `tnpc_${tribe.id}_${idx}`,
+            tribeId: tribe.id,
+            name: childName,
+            x: tribe.homeTile.x + 0.5,
+            y: tribe.homeTile.y + 2.5,
+            targetX: tribe.homeTile.x + 0.5,
+            targetY: tribe.homeTile.y + 3.5,
+            state: 'IDLE',
+            facing: 'right',
+            bedTile: { ...tribe.homeTile },
+            ageDays: 0,
+            health: 100,
+            isSick: false,
+            sickTicksRemaining: 0,
+            lifeStage: 'CHILD',
+            workTicks: 0,
+          });
+          stats.totalBirths++;
+        }
+      }
+    }
+  }
+
+  private placeTribeGravestone(grid: GridSystem, v: TribeVillager): void {
+    const tx = Math.floor(v.x);
+    const ty = Math.floor(v.y);
+    const tile = grid.getTile(tx, ty);
+    if (tile && tile.terrain !== 'water' && tile.prop === 'none' && tile.structure !== 'wall_wood') {
+      grid.setProp(tx, ty, 'gravestone');
+    }
   }
 }
