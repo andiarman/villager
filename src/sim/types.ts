@@ -27,6 +27,7 @@ export type ResourceType =
   | 'tree_large'
   | 'tree_small'
   | 'ore_deposit'
+  | 'cinder_deposit'
   | 'wheat'
   | 'berry_bush'
   | 'berry_bush_empty'
@@ -41,7 +42,12 @@ export type PropType =
   | 'oven'
   | 'smelter'
   | 'anvil'
-  | 'watchtower';
+  | 'watchtower'
+  | 'outpost_banner'
+  | 'blast_furnace'
+  | 'watermill'
+  | 'covenant_hall'
+  | 'tribe_banner';
 
 export interface TileCell {
   readonly x: number;
@@ -51,6 +57,7 @@ export interface TileCell {
   resource: ResourceType;
   prop: PropType;
   bedOwnerId?: string | null;
+  tribeOwnerId?: TribeId | null;
 }
 
 export interface BedHoverInfo {
@@ -68,6 +75,7 @@ export type TaskType =
   | 'harvest_wheat'
   | 'gather_berry'
   | 'explore_ruin'
+  | 'EXPLORE'
   | 'build_wall'
   | 'build_door'
   | 'build_floor'
@@ -82,6 +90,10 @@ export type TaskType =
   | 'build_smelter'
   | 'build_anvil'
   | 'build_watchtower'
+  | 'build_outpost'
+  | 'build_blast_furnace'
+  | 'build_watermill'
+  | 'build_covenant_hall'
   | 'plant_wheat'
   | 'cook_bread'
   | 'SMELT_IRON'
@@ -92,6 +104,7 @@ export type TaskType =
 export type ToolMode =
   | 'none'
   | 'gather'
+  | 'explore'
   | 'farm_plot'
   | 'build_wall'
   | 'build_door'
@@ -107,17 +120,122 @@ export type ToolMode =
   | 'build_smelter'
   | 'build_anvil'
   | 'build_watchtower'
+  | 'build_outpost'
+  | 'build_blast_furnace'
+  | 'build_watermill'
+  | 'build_covenant_hall'
   | 'deconstruct'
   | 'remove_floor'
   | 'cancel';
 
 export type VillagerTaskState = 'IDLE' | 'MOVING' | 'WORKING' | 'SLEEPING' | 'WARMING';
+export type IdleActivity =
+  | 'NONE'
+  | 'BROWSE_MERCHANT'
+  | 'WARM_GATHER'
+  | 'INSPECT_CRATE'
+  | 'STROLL_ROAD'
+  | 'TEND_GARDEN';
+export type CarryItemType = 'wood' | 'ore' | 'wheat' | 'bread' | 'iron';
 export type VillagerVariant = 'hana' | 'budi' | 'eight';
 export type VillagerTrait = 'HARDWORKER' | 'COLD_RESISTANT' | 'FRUGAL' | 'CHEERFUL';
 
 export type MerchantId = 'pak_budi' | 'mbah_darto' | 'bu_rini' | 'ardi';
 export type MerchantPhase = 'ARRIVING' | 'PARKED' | 'DEPARTING';
 export type MerchantFacing = 'left' | 'right';
+
+export type GuildId = 'general' | 'builders' | 'harvesters' | 'explorers';
+
+export interface OutpostInfo {
+  readonly id: string;
+  name: string;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+}
+
+export type TribeId = 'rimba' | 'penempa' | 'hilir';
+export type TribeCondition = 'NORMAL' | 'CROP_FAILURE' | 'ORE_BOOM' | 'WOOD_SHORTAGE' | 'FESTIVAL';
+
+export interface TribePendingBuild {
+  readonly x: number;
+  readonly y: number;
+  readonly structure?: StructureType;
+  readonly prop?: PropType;
+  readonly resource?: ResourceType;
+}
+
+export interface TribeStockpile {
+  wood: number;
+  ore: number;
+  wheat: number;
+  bread: number;
+  ironIngot: number;
+  coins: number;
+}
+
+export interface RegionalCaravan {
+  readonly id: string;
+  readonly merchantVariant: MerchantId;
+  fromTribeId: TribeId;
+  toTribeId: TribeId;
+  x: number;
+  y: number;
+  phase: 'TRAVELING' | 'TRADING';
+  facing: 'left' | 'right';
+  waitTicks: number;
+  cargo: { item: CarryItemType; amount: number };
+}
+
+export interface TribeVillager {
+  readonly id: string;
+  readonly tribeId: TribeId;
+  readonly name: string;
+  x: number;
+  y: number;
+  targetX: number;
+  targetY: number;
+  state: 'IDLE' | 'MOVING' | 'WORKING' | 'SLEEPING';
+  facing: 'left' | 'right';
+  bedTile: { x: number; y: number } | null;
+  workTicks: number;
+  carryingItem?: CarryItemType | null;
+  emote?: 'work' | 'chat' | 'rest' | 'music' | 'bread' | null;
+  goal?: 'CHOP' | 'FARM_HARVEST' | 'FARM_PLANT' | 'MINE' | 'SMELT' | 'COOK' | 'REFOREST' | 'BUILD' | 'RETURN_CRATE' | 'BROWSE_CARAVAN' | 'IDLE';
+  goalTile?: { x: number; y: number } | null;
+}
+
+export interface TribeCourier {
+  readonly id: string;
+  readonly fromTribeId: TribeId;
+  x: number;
+  y: number;
+  phase: 'TO_VILLAGE' | 'VISITING' | 'RETURNING';
+  facing: 'left' | 'right';
+  waitTicks: number;
+}
+
+export interface TribeState {
+  readonly id: TribeId;
+  readonly name: string;
+  readonly cityName?: string;
+  readonly biome: BiomeType;
+  homeTile: { x: number; y: number };
+  discovered: boolean;
+  reputation: number; // -100..100
+  tributeCooldownUntilDay: number;
+  activeCondition: TribeCondition;
+  expansionLevel: 1 | 2 | 3 | 4;
+  expansionProgress: number;
+  pendingBuilds: TribePendingBuild[];
+  stockpile: TribeStockpile;
+}
+
+export interface ActiveRumor {
+  readonly tribeId: TribeId;
+  readonly condition: TribeCondition;
+  readonly conditionDaysLeft: number;
+}
 
 export interface MerchantInfo {
   readonly id: MerchantId;
@@ -174,10 +292,19 @@ export interface VillagerEntity {
   energy: number; // 0..100
   warmth: number; // 0..100
   hasIronTool: boolean;
+  toolDurability: number; // 0..150
   trait: VillagerTrait;
+  guildId: GuildId;
+  assignedOutpostId?: string | null;
+  idleActivity?: IdleActivity;
+  carryingItem?: CarryItemType | null;
+  carryTicks?: number;
+  idleCooldownTicks?: number;
   chattingUntilTick: number;
   socialCooldownUntilTick: number;
   isWaitingPath?: boolean;
+  hasIntermediatePath?: boolean;
+  consecutivePathFails?: number;
   taskState: VillagerTaskState;
   currentTaskId: string | null;
   sleepTarget: GridPoint | null;
@@ -193,6 +320,8 @@ export interface Stockpile {
   coins: number;
   ironIngot: number;
   ironTool: number;
+  ancientEmber: number;
+  ancientBlueprint: number;
 }
 
 export interface TierRequirement {
@@ -206,7 +335,11 @@ export interface TierRequirement {
     | 'reqCoins120'
     | 'reqVillagers8'
     | 'reqHappiness80'
-    | 'reqCoins250';
+    | 'reqCoins250'
+    | 'reqVillagers16'
+    | 'reqBlueprints2'
+    | 'reqPinnacle1'
+    | 'reqCoins400';
   readonly met: boolean;
 }
 
@@ -230,13 +363,15 @@ export interface TradeOffer {
   readonly receiveResource: StockpileKey;
   readonly receiveAmount: number;
   readonly specialAction?: 'TRAIN_ALL_SKILLS';
+  readonly priceTrend?: 'up' | 'down' | 'normal';
 }
 
 export type SeasonType = 'SPRING' | 'SUMMER' | 'AUTUMN' | 'WINTER';
 export type ExtremeWeatherType = 'HEAVY_STORM' | 'HEATWAVE' | 'GALE' | 'BLIZZARD';
 export type WeatherType = 'CLEAR' | 'LIGHT_RAIN' | 'LIGHT_SNOW' | ExtremeWeatherType;
 
-export type SimSpeed = 0 | 1 | 2;
+export type SimSpeed = 0 | 1 | 2 | 3;
+export const TICKS_PER_DAY = 2400;
 
 export type SimSoundEvent = 'chop' | 'mine' | 'build' | 'cook' | 'coin' | 'recruit' | 'tier_up';
 
@@ -278,6 +413,22 @@ export interface SimSnapshot {
   tradeOffers: readonly TradeOffer[];
   activeEvent: VillageEvent | null;
   ruinNotification: { id: number; text: string } | null;
+  hudNotice: {
+    id: number;
+    kind: 'ruin_discovered' | 'unreachable' | 'tribe_discovered' | 'storm_cinder';
+    label?: string;
+  } | null;
+  furnacesLit: boolean;
+  autoMaintainEnabled: boolean;
+  covenantCompleted: boolean;
+  ruinsExploredCount: number;
+  tribes: readonly TribeState[];
+  tribeVillagers: readonly TribeVillager[];
+  tribeCouriers: readonly TribeCourier[];
+  regionalCaravans: readonly RegionalCaravan[];
+  activeRumor: ActiveRumor | null;
+  outposts: readonly OutpostInfo[];
+  guildPriorities: Record<GuildId, Record<JobCategory, boolean>>;
   villagers: readonly VillagerEntity[];
 }
 
@@ -299,6 +450,18 @@ export interface SerializedSimState {
   socialHappinessBonus?: number;
   weather: WeatherType;
   cooldownDaysRemaining: number;
+  winterFuelTicks?: number;
+  autoMaintainEnabled?: boolean;
+  marketSaturation?: Record<string, number>;
+  covenantCompleted?: boolean;
+  ruinsExploredCount?: number;
+  tribes?: readonly TribeState[];
+  tribeVillagers?: readonly TribeVillager[];
+  tribeCouriers?: readonly TribeCourier[];
+  regionalCaravans?: readonly RegionalCaravan[];
+  activeRumor?: ActiveRumor | null;
+  outposts?: readonly OutpostInfo[];
+  guildPriorities?: Record<GuildId, Record<JobCategory, boolean>>;
   stockpile: Stockpile;
   merchantTicksLeft: number;
   rotationIndex: number;

@@ -86,7 +86,7 @@ function computeSlidingWindowAStar(msg: WorkerFindPathMsg): { x: number; y: numb
   const bestG = new Map<number, number>([[keyOf(sx, sy), 0]]);
 
   let iterations = 0;
-  const maxIterations = 2400;
+  const maxIterations = 3600;
 
   while (open.length > 0 && iterations < maxIterations) {
     iterations++;

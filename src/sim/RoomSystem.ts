@@ -56,7 +56,7 @@ export class RoomSystem {
           if (tile.prop === 'bed') bedCount++;
           else if (tile.prop === 'oven') ovenCount++;
           else if (tile.prop === 'crate') crateCount++;
-          else if (tile.prop === 'smelter') smelterCount++;
+          else if (tile.prop === 'smelter' || tile.prop === 'blast_furnace') smelterCount++;
           else if (tile.prop === 'anvil') anvilCount++;
         }
 

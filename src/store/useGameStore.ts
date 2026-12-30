@@ -4,11 +4,13 @@ import type { SimulationEngine } from '../sim/SimulationEngine';
 import type {
   BedHoverInfo,
   ExtremeWeatherType,
+  GuildId,
   JobCategory,
   MerchantFacing,
   MerchantId,
   MerchantInfo,
   MerchantPhase,
+  OutpostInfo,
   RoomInfo,
   SeasonType,
   SerializedSimState,
@@ -17,6 +19,10 @@ import type {
   TierStatus,
   ToolMode,
   TradeOffer,
+  TribeId,
+  TribeState,
+  TribeVillager,
+  ActiveRumor,
   VillageEvent,
   VillagerEntity,
   VillagerVariant,
@@ -25,7 +31,7 @@ import type {
 import { saveManager, type SaveSlotId, type SaveSlotMeta } from '../storage/SaveManager';
 import { TEXTS, type LangCode } from '../ui/i18n';
 
-export type SidePanelType = 'none' | 'build' | 'jobs' | 'trade' | 'settings' | 'tier';
+export type SidePanelType = 'none' | 'build' | 'jobs' | 'trade' | 'diplomacy' | 'settings' | 'tier';
 
 interface GameUIState {
   tick: number;
@@ -57,6 +63,20 @@ interface GameUIState {
   tradeOffers: readonly TradeOffer[];
   activeEvent: VillageEvent | null;
   ruinNotification: { id: number; text: string } | null;
+  hudNotice: {
+    id: number;
+    kind: 'ruin_discovered' | 'unreachable' | 'tribe_discovered' | 'storm_cinder';
+    label?: string;
+  } | null;
+  covenantCompleted: boolean;
+  autoMaintainEnabled: boolean;
+  ruinsExploredCount: number;
+  victoryDismissed: boolean;
+  tribes: readonly TribeState[];
+  tribeVillagers: readonly TribeVillager[];
+  activeRumor: ActiveRumor | null;
+  outposts: readonly OutpostInfo[];
+  guildPriorities: Record<GuildId, Record<JobCategory, boolean>>;
   villagers: readonly VillagerEntity[];
   showGrid: boolean;
   proximityHide: boolean;
@@ -99,13 +119,20 @@ interface GameUIState {
   togglePanel: (panel: Exclude<SidePanelType, 'none'>) => void;
   closePanel: () => void;
   setVillagerPriority: (villagerId: string, category: JobCategory, enabled: boolean) => void;
+  setGuildPriority: (guildId: GuildId, category: JobCategory, enabled: boolean) => void;
+  setVillagerGuild: (villagerId: string, guildId: GuildId) => void;
+  setVillagerOutpost: (villagerId: string, outpostId: string | null) => void;
+  setAutoMaintain: (enabled: boolean) => void;
   queueCookBread: () => void;
   queueSmeltIron: () => void;
   queueCraftTool: () => void;
   upgradeVillageTier: () => void;
   resolveVillageEvent: (accept: boolean) => void;
   dismissRuinNotification: () => void;
+  dismissHudNotice: () => void;
   executeTrade: (offerId: string) => void;
+  sendTribeTribute: (tribeId: TribeId) => void;
+  executeTribeTrade: (tribeId: TribeId, offerId: string) => void;
   toggleLang: () => void;
   toggleHideUI: () => void;
   refreshSaveSlots: () => Promise<void>;
@@ -115,6 +142,7 @@ interface GameUIState {
   exportSaveFile: () => void;
   importSaveFile: (file: File) => Promise<void>;
   setTimelapseOpen: (open: boolean) => void;
+  dismissVictoryModal: () => void;
   takeVillagePhoto: () => void;
   setHoveredRoom: (room: RoomInfo | null) => void;
   setHoveredBed: (bed: BedHoverInfo | null) => void;
@@ -142,7 +170,17 @@ export const useGameStore = create<GameUIState>((set, get) => ({
   speed: 1,
   population: 3,
   happiness: 80,
-  stockpile: { wood: 24, ore: 6, wheat: 6, bread: 4, coins: 10, ironIngot: 0, ironTool: 0 },
+  stockpile: {
+    wood: 24,
+    ore: 6,
+    wheat: 6,
+    bread: 4,
+    coins: 10,
+    ironIngot: 0,
+    ironTool: 0,
+    ancientEmber: 0,
+    ancientBlueprint: 0,
+  },
   stockpileCapacity: 100,
   tierStatus: {
     tier: 1,
@@ -162,6 +200,21 @@ export const useGameStore = create<GameUIState>((set, get) => ({
   tradeOffers: [],
   activeEvent: null,
   ruinNotification: null,
+  hudNotice: null,
+  covenantCompleted: false,
+  autoMaintainEnabled: true,
+  ruinsExploredCount: 0,
+  victoryDismissed: false,
+  tribes: [],
+  tribeVillagers: [],
+  activeRumor: null,
+  outposts: [],
+  guildPriorities: {
+    general: { build: true, farm: true, gather: true, cook: true },
+    builders: { build: true, farm: false, gather: false, cook: true },
+    harvesters: { build: false, farm: true, gather: false, cook: true },
+    explorers: { build: false, farm: false, gather: true, cook: false },
+  },
   villagers: [],
   showGrid: false,
   proximityHide: true,
@@ -213,6 +266,15 @@ export const useGameStore = create<GameUIState>((set, get) => ({
         tradeOffers: snap.tradeOffers,
         activeEvent: snap.activeEvent,
         ruinNotification: snap.ruinNotification,
+        hudNotice: snap.hudNotice,
+        covenantCompleted: snap.covenantCompleted,
+        autoMaintainEnabled: snap.autoMaintainEnabled,
+        ruinsExploredCount: snap.ruinsExploredCount,
+        tribes: snap.tribes,
+        tribeVillagers: snap.tribeVillagers,
+        activeRumor: snap.activeRumor,
+        outposts: snap.outposts,
+        guildPriorities: snap.guildPriorities,
         villagers: snap.villagers,
       }));
     });
@@ -298,6 +360,18 @@ export const useGameStore = create<GameUIState>((set, get) => ({
   setVillagerPriority: (villagerId, category, enabled) => {
     get().engine?.setVillagerPriority(villagerId, category, enabled);
   },
+  setGuildPriority: (guildId, category, enabled) => {
+    get().engine?.setGuildPriority(guildId, category, enabled);
+  },
+  setVillagerGuild: (villagerId, guildId) => {
+    get().engine?.setVillagerGuild(villagerId, guildId);
+  },
+  setVillagerOutpost: (villagerId, outpostId) => {
+    get().engine?.setVillagerOutpost(villagerId, outpostId);
+  },
+  setAutoMaintain: (enabled) => {
+    get().engine?.setAutoMaintain(enabled);
+  },
 
   queueCookBread: () => {
     get().engine?.queueCookBread();
@@ -322,9 +396,18 @@ export const useGameStore = create<GameUIState>((set, get) => ({
   dismissRuinNotification: () => {
     get().engine?.dismissRuinNotification();
   },
+  dismissHudNotice: () => {
+    get().engine?.dismissHudNotice();
+  },
 
   executeTrade: (offerId) => {
     get().engine?.executeTrade(offerId);
+  },
+  sendTribeTribute: (tribeId) => {
+    get().engine?.sendTribeTribute(tribeId);
+  },
+  executeTribeTrade: (tribeId, offerId) => {
+    get().engine?.executeTribeTrade(tribeId, offerId);
   },
 
   toggleLang: () => {
@@ -403,6 +486,7 @@ export const useGameStore = create<GameUIState>((set, get) => ({
   },
 
   setTimelapseOpen: (open) => set({ timelapseOpen: open }),
+  dismissVictoryModal: () => set({ victoryDismissed: true }),
 
   takeVillagePhoto: () => {
     const { photoCapturer, lang } = get();

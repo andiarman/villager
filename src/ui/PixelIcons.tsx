@@ -8,8 +8,11 @@ export type PixelIconName =
   | 'coins'
   | 'ironIngot'
   | 'ironTool'
+  | 'ancientEmber'
+  | 'ancientBlueprint'
   | 'axe'
   | 'hoe'
+  | 'explore'
   | 'hammer'
   | 'broom'
   | 'cancel'
@@ -27,6 +30,10 @@ export type PixelIconName =
   | 'smelter'
   | 'anvil'
   | 'watchtower'
+  | 'outpost'
+  | 'blastFurnace'
+  | 'watermill'
+  | 'covenantHall'
   | 'lock'
   | 'sun'
   | 'moon'
@@ -37,6 +44,7 @@ export type PixelIconName =
   | 'heat'
   | 'crown'
   | 'cart'
+  | 'diplomacy'
   | 'clipboard'
   | 'house'
   | 'gear'
@@ -694,6 +702,95 @@ function renderIconGlyph(name: PixelIconName) {
           <rect x="4" y="3" width="8" height="4" fill={PALETTE.ore.spark} />
           <rect x="3" y="7" width="10" height="6" fill={PALETTE.fabric.terracottaMid} />
           <rect x="6" y="8" width="4" height="4" fill={PALETTE.fabric.highlight} />
+        </>
+      );
+    case 'explore':
+      return (
+        <>
+          <rect x="3" y="2" width="2" height="12" fill={PALETTE.wood.outline} />
+          <rect x="4" y="2" width="1" height="12" fill={PALETTE.wood.highlight} />
+          <rect x="5" y="3" width="8" height="6" fill={PALETTE.wood.outline} />
+          <rect x="5" y="3" width="7" height="5" fill={PALETTE.fabric.terracottaMid} />
+          <rect x="5" y="3" width="5" height="2" fill={PALETTE.fabric.terracottaLight} />
+          <rect x="7" y="4" width="2" height="2" fill={PALETTE.ore.spark} />
+          <rect x="2" y="13" width="5" height="1" fill={PALETTE.wood.outline} />
+        </>
+      );
+    case 'ancientEmber':
+      return (
+        <>
+          <rect x="4" y="4" width="8" height="8" fill={PALETTE.iron.outline} />
+          <rect x="5" y="3" width="6" height="10" fill={PALETTE.iron.shadow} />
+          <rect x="3" y="6" width="10" height="5" fill={PALETTE.iron.shadow} />
+          <rect x="6" y="5" width="4" height="5" fill={PALETTE.ore.midtone} />
+          <rect x="7" y="6" width="2" height="3" fill={PALETTE.ore.highlight} />
+          <rect x="7" y="7" width="1" height="1" fill={PALETTE.ore.spark} />
+        </>
+      );
+    case 'diplomacy':
+      return (
+        <>
+          <rect x="3" y="2" width="10" height="8" fill={PALETTE.iron.outline} />
+          <rect x="4" y="3" width="8" height="7" fill={PALETTE.fabric.slateMid} />
+          <rect x="5" y="10" width="6" height="2" fill={PALETTE.iron.outline} />
+          <rect x="6" y="12" width="4" height="2" fill={PALETTE.iron.outline} />
+          <rect x="5" y="4" width="6" height="5" fill={PALETTE.ore.spark} />
+          <rect x="7" y="5" width="2" height="3" fill={PALETTE.fabric.terracottaMid} />
+        </>
+      );
+    case 'outpost':
+      return (
+        <>
+          <rect x="4" y="2" width="2" height="12" fill={PALETTE.wood.outline} />
+          <rect x="4" y="2" width="1" height="12" fill={PALETTE.wood.highlight} />
+          <rect x="6" y="3" width="7" height="7" fill={PALETTE.fabric.terracottaMid} />
+          <rect x="6" y="3" width="5" height="2" fill={PALETTE.fabric.terracottaLight} />
+          <rect x="8" y="5" width="3" height="3" fill={PALETTE.ore.spark} />
+          <rect x="2" y="10" width="2" height="3" fill={PALETTE.ore.spark} />
+          <rect x="7" y="11" width="5" height="3" fill={PALETTE.wood.midtone} />
+        </>
+      );
+    case 'blastFurnace':
+      return (
+        <>
+          <rect x="5" y="2" width="6" height="6" fill={PALETTE.iron.shadow} />
+          <rect x="6" y="2" width="4" height="2" fill={PALETTE.iron.highlight} />
+          <rect x="3" y="7" width="10" height="7" fill={PALETTE.warmStone.cliffFace} />
+          <rect x="4" y="7" width="8" height="2" fill={PALETTE.warmStone.highlight} />
+          <rect x="5" y="10" width="6" height="4" fill={PALETTE.ore.midtone} />
+          <rect x="6" y="11" width="4" height="3" fill={PALETTE.ore.spark} />
+        </>
+      );
+    case 'watermill':
+      return (
+        <>
+          <rect x="2" y="6" width="8" height="8" fill={PALETTE.wood.midtone} />
+          <rect x="1" y="4" width="10" height="3" fill={PALETTE.wood.shadow} />
+          <rect x="9" y="6" width="5" height="6" fill={PALETTE.wood.barkShadow} />
+          <rect x="10" y="7" width="3" height="4" fill={PALETTE.wood.highlight} />
+          <rect x="8" y="13" width="7" height="2" fill={PALETTE.water.highlight} />
+        </>
+      );
+    case 'covenantHall':
+      return (
+        <>
+          <rect x="2" y="6" width="12" height="2" fill={PALETTE.fabric.terracottaMid} />
+          <rect x="4" y="4" width="8" height="2" fill={PALETTE.fabric.terracottaLight} />
+          <rect x="3" y="8" width="10" height="6" fill={PALETTE.wood.midtone} />
+          <rect x="4" y="9" width="2" height="3" fill={PALETTE.foliage.midtone} />
+          <rect x="7" y="9" width="2" height="5" fill={PALETTE.wood.dark} />
+          <rect x="10" y="9" width="2" height="3" fill={PALETTE.fabric.slateMid} />
+        </>
+      );
+    case 'ancientBlueprint':
+      return (
+        <>
+          <rect x="2" y="3" width="12" height="10" fill={PALETTE.fabric.slateShadow} />
+          <rect x="3" y="4" width="10" height="8" fill={PALETTE.fabric.slateMid} />
+          <rect x="4" y="5" width="8" height="1" fill={PALETTE.fabric.highlight} />
+          <rect x="5" y="7" width="6" height="3" fill={PALETTE.fabric.highlight} />
+          <rect x="6" y="8" width="4" height="1" fill={PALETTE.fabric.slateShadow} />
+          <rect x="11" y="2" width="2" height="12" fill={PALETTE.wood.midtone} />
         </>
       );
   }

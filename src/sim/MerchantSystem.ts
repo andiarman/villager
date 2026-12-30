@@ -1,3 +1,4 @@
+import type { TribeSystem } from './TribeSystem';
 import type { MerchantFacing, MerchantId, MerchantInfo, MerchantPhase, TradeOffer } from './types';
 
 export const MERCHANT_PARKING_TILE = { x: 36, y: 34 };
@@ -175,8 +176,62 @@ export class MerchantSystem {
     return MERCHANT_PROFILES[this.activeMerchantId];
   }
 
-  public getOffers(): readonly TradeOffer[] {
-    return MERCHANT_OFFERS[this.activeMerchantId];
+  public getOffers(
+    tribeSystem?: TribeSystem,
+    marketSaturation?: Record<string, number>
+  ): readonly TradeOffer[] {
+    const base = MERCHANT_OFFERS[this.activeMerchantId];
+    if (!tribeSystem) return base;
+
+    const hilirCropFail = tribeSystem.getTribe('hilir')?.activeCondition === 'CROP_FAILURE';
+    const penempaWoodShort = tribeSystem.getTribe('penempa')?.activeCondition === 'WOOD_SHORTAGE';
+    const penempaOreBoom = tribeSystem.getTribe('penempa')?.activeCondition === 'ORE_BOOM';
+    const penempaAlly = tribeSystem.isAllied('penempa');
+    const hilirAlly = tribeSystem.isAllied('hilir');
+
+    return base.map((o) => {
+      let giveAmount = o.giveAmount;
+      let receiveAmount = o.receiveAmount;
+      let priceTrend: 'up' | 'down' | 'normal' = 'normal';
+
+      if (hilirCropFail && o.giveResource === 'bread' && o.receiveResource === 'coins') {
+        receiveAmount = Math.round(receiveAmount * 2);
+        priceTrend = 'up';
+      }
+      if (penempaWoodShort && o.giveResource === 'wood' && o.receiveResource === 'coins') {
+        receiveAmount = Math.round(receiveAmount * 1.8);
+        priceTrend = 'up';
+      }
+      if (penempaOreBoom && o.giveResource === 'coins' && (o.receiveResource === 'ore' || o.receiveResource === 'ironIngot')) {
+        giveAmount = Math.max(1, Math.round(giveAmount * 0.65));
+        priceTrend = 'up';
+      }
+      if (penempaAlly && o.giveResource === 'coins' && o.receiveResource === 'ironIngot') {
+        giveAmount = Math.max(1, Math.round(giveAmount * 0.75));
+        priceTrend = 'up';
+      }
+      if (hilirAlly && this.activeMerchantId === 'bu_rini' && (o.receiveResource === 'wheat' || o.receiveResource === 'bread')) {
+        receiveAmount = Math.round(receiveAmount * 1.35);
+        priceTrend = 'up';
+      }
+
+      if (marketSaturation && o.receiveResource === 'coins' && !o.specialAction) {
+        const sat = marketSaturation[o.giveResource] ?? 0;
+        if (sat > 0) {
+          const factor = Math.max(0.65, 1 - sat * 0.015);
+          const adjusted = Math.max(1, Math.round(receiveAmount * factor));
+          if (adjusted < receiveAmount) {
+            receiveAmount = adjusted;
+            if (priceTrend === 'normal') priceTrend = 'down';
+          }
+        }
+      }
+
+      if (giveAmount === o.giveAmount && receiveAmount === o.receiveAmount && priceTrend === 'normal') {
+        return o;
+      }
+      return { ...o, giveAmount, receiveAmount, priceTrend };
+    });
   }
 
   public startDeparture(): void {

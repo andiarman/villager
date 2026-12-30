@@ -7,8 +7,8 @@ const EXTREME_BY_SEASON: Record<SeasonType, ExtremeWeatherType> = {
   WINTER: 'BLIZZARD',
 };
 
-const DAY_TICKS = 600;
-const WARNING_LEAD_TICKS = 100; // 4 in-game hours (4/24 * 600)
+const DAY_TICKS = 2400;
+const WARNING_LEAD_TICKS = 400; // 4 in-game hours (4/24 * 2400)
 const GRACE_PERIOD_DAYS = 6;
 const EXTREME_COOLDOWN_DAYS = 10;
 const EXTREME_DAILY_CHANCE = 0.08;
@@ -55,7 +55,7 @@ export class WeatherSystem {
     }
   }
 
-  public tick(deltaTick: number, season: SeasonType): void {
+  public tick(deltaTick: number, season: SeasonType): ExtremeWeatherType | null {
     if (this.pendingExtreme !== null) {
       this.warningLeadTicks -= deltaTick;
       if (this.warningLeadTicks <= 0) {
@@ -64,22 +64,25 @@ export class WeatherSystem {
         this.warningActive = null;
         this.weatherTicksRemaining = Math.round(DAY_TICKS * (0.5 + this.nextRand() * 0.5));
       }
-      return;
+      return null;
     }
 
     if (this.currentWeather !== 'CLEAR') {
       this.weatherTicksRemaining -= deltaTick;
       if (this.weatherTicksRemaining <= 0) {
-        const wasExtreme = this.isExtreme(this.currentWeather);
+        const ended = this.currentWeather;
+        const wasExtreme = this.isExtreme(ended);
         this.currentWeather = 'CLEAR';
         this.weatherTicksRemaining = 0;
         if (wasExtreme) {
           this.cooldownDaysRemaining = EXTREME_COOLDOWN_DAYS;
+          return ended as ExtremeWeatherType;
         }
       } else if (this.currentWeather === 'LIGHT_RAIN' && season === 'WINTER') {
         this.currentWeather = 'LIGHT_SNOW';
       }
     }
+    return null;
   }
 
   public isExtreme(weather: WeatherType): boolean {

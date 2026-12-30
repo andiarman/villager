@@ -1,3 +1,4 @@
+import { computeTribeHomeTiles } from './TribeSystem';
 import {
   CHUNK_SIZE,
   MAX_CHUNK_COORD,
@@ -55,6 +56,13 @@ export function chunkKey(cx: number, cy: number): string {
 
 export function worldToChunkCoord(coord: number): number {
   return Math.floor(coord / CHUNK_SIZE);
+}
+
+export function getWorldZone(x: number, y: number): 1 | 2 | 3 {
+  const dist = Math.hypot(x - 30, y - 30);
+  if (dist <= 45) return 1;
+  if (dist <= 110) return 2;
+  return 3;
 }
 
 export function isStarterChunk(cx: number, cy: number): boolean {
@@ -139,6 +147,7 @@ export class ChunkSystem {
         dst.resource = src.resource;
         dst.prop = src.prop;
         dst.bedOwnerId = src.bedOwnerId ?? null;
+        dst.tribeOwnerId = src.tribeOwnerId ?? null;
       }
       chunk.isDirty = true;
     }
@@ -146,6 +155,14 @@ export class ChunkSystem {
 
   private determineBiome(cx: number, cy: number): BiomeType {
     if (isStarterChunk(cx, cy)) return 'MEADOW';
+    const homes = computeTribeHomeTiles(this.worldSeed);
+    for (const h of Object.values(homes)) {
+      if (worldToChunkCoord(h.x) === cx && worldToChunkCoord(h.y) === cy) {
+        if (h === homes.rimba) return 'DEEP_FOREST';
+        if (h === homes.penempa) return 'HIGHLANDS';
+        return 'RIVERLANDS';
+      }
+    }
     const n = valueNoise2D(cx * 0.35 + 10.5, cy * 0.35 - 7.2, this.worldSeed);
     if (n > 0.65) return 'HIGHLANDS';
     if (n >= 0.36 && n <= 0.48) return 'RIVERLANDS';
@@ -217,6 +234,8 @@ export class ChunkSystem {
             cell.terrain = 'stone';
             if (detail < 0.025) {
               cell.resource = 'ore_deposit';
+            } else if (getWorldZone(wx, wy) === 3 && detail < 0.036) {
+              cell.resource = 'cinder_deposit';
             }
           } else if (detail < 0.04) {
             cell.resource = 'tree_small';
@@ -243,9 +262,31 @@ export class ChunkSystem {
       }
     }
 
-    // Rare Ancient Ruin POI (~12% chance per chunk outside 24 tiles of starter center)
     const cx = worldToChunkCoord(baseX);
     const cy = worldToChunkCoord(baseY);
+
+    // Clear flat walkable 3x3 pad around any tribe settlement in this chunk
+    const homes = computeTribeHomeTiles(this.worldSeed);
+    for (const h of Object.values(homes)) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const tx = h.x + dx;
+          const ty = h.y + dy;
+          if (worldToChunkCoord(tx) === cx && worldToChunkCoord(ty) === cy) {
+            const lx = ((tx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+            const ly = ((ty % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+            const c = cells[ly * CHUNK_SIZE + lx];
+            if (c) {
+              if (c.terrain === 'water') c.terrain = 'grass';
+              c.resource = 'none';
+              c.prop = 'none';
+            }
+          }
+        }
+      }
+    }
+
+    // Rare Ancient Ruin POI (~12% chance per chunk outside 24 tiles of starter center)
     const centerDist = Math.hypot(baseX + 8 - 28, baseY + 8 - 30);
     if (centerDist > 24 && hash2D(cx, cy, this.worldSeed + 909) < 0.13) {
       const rx = 4 + Math.floor(hash2D(cx, cy, this.worldSeed + 911) * 8);

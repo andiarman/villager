@@ -6,6 +6,7 @@ const TASK_META: Record<TaskType, { category: JobCategory; workTicks: number }> 
   harvest_wheat: { category: 'farm', workTicks: 12 },
   gather_berry: { category: 'gather', workTicks: 10 },
   explore_ruin: { category: 'gather', workTicks: 28 },
+  EXPLORE: { category: 'gather', workTicks: 1 },
   build_wall: { category: 'build', workTicks: 14 },
   build_door: { category: 'build', workTicks: 12 },
   build_floor: { category: 'build', workTicks: 10 },
@@ -20,6 +21,10 @@ const TASK_META: Record<TaskType, { category: JobCategory; workTicks: number }> 
   build_smelter: { category: 'build', workTicks: 18 },
   build_anvil: { category: 'build', workTicks: 16 },
   build_watchtower: { category: 'build', workTicks: 24 },
+  build_outpost: { category: 'build', workTicks: 20 },
+  build_blast_furnace: { category: 'build', workTicks: 28 },
+  build_watermill: { category: 'build', workTicks: 26 },
+  build_covenant_hall: { category: 'build', workTicks: 36 },
   plant_wheat: { category: 'farm', workTicks: 12 },
   cook_bread: { category: 'cook', workTicks: 14 },
   SMELT_IRON: { category: 'build', workTicks: 20 },
@@ -68,25 +73,57 @@ export class TaskManager {
     villagerId: string,
     priorities: Record<JobCategory, boolean>,
     vx: number,
-    vy: number
+    vy: number,
+    outpostFocus?: { x: number; y: number; radius: number } | null,
+    utilityCtx?: {
+      skills: Record<JobCategory, number>;
+      isLowFood: boolean;
+      isPreWinter: boolean;
+      isLowIron: boolean;
+      isSevereStorm: boolean;
+    }
   ): TaskItem | null {
-    let best: TaskItem | null = null;
-    let bestDist = Infinity;
+    let bestLocal: TaskItem | null = null;
+    let bestLocalScore = -Infinity;
+    let bestGlobal: TaskItem | null = null;
+    let bestGlobalScore = -Infinity;
 
     for (const task of this.tasks.values()) {
       if (task.assignedTo !== null) continue;
       if (!priorities[task.category]) continue;
       const dist = Math.hypot(task.targetX + 0.5 - vx, task.targetY + 0.5 - vy);
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = task;
+
+      if (utilityCtx?.isSevereStorm && dist > 12) {
+        continue;
+      }
+
+      let urgency = 16;
+      if (task.type === 'cook_bread') urgency = utilityCtx?.isLowFood ? 45 : 22;
+      else if (task.type === 'harvest_wheat') urgency = utilityCtx?.isPreWinter ? 40 : 20;
+      else if (task.type === 'SMELT_IRON') urgency = utilityCtx?.isLowIron ? 30 : 18;
+      else if (task.type === 'build_flower_pot' || task.type === 'build_fence') urgency = 4;
+
+      const skillLvl = utilityCtx?.skills[task.category] ?? 0;
+      const score = urgency + skillLvl * 4 - dist * 0.8;
+
+      if (outpostFocus) {
+        const oDist = Math.hypot(task.targetX + 0.5 - outpostFocus.x, task.targetY + 0.5 - outpostFocus.y);
+        if (oDist <= outpostFocus.radius && score > bestLocalScore) {
+          bestLocalScore = score;
+          bestLocal = task;
+        }
+      }
+      if (score > bestGlobalScore) {
+        bestGlobalScore = score;
+        bestGlobal = task;
       }
     }
 
-    if (best) {
-      best.assignedTo = villagerId;
+    const chosen = bestLocal ?? bestGlobal;
+    if (chosen) {
+      chosen.assignedTo = villagerId;
     }
-    return best;
+    return chosen;
   }
 
   public getTask(taskId: string): TaskItem | null {

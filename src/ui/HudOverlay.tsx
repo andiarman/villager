@@ -3,6 +3,7 @@ import type { RoomInfo, SimSpeed, WeatherType } from '../sim/types';
 import { useGameStore } from '../store/useGameStore';
 import { BuildPanel } from './BuildPanel';
 import { DevPanel } from './DevPanel';
+import { DiplomacyPanel } from './DiplomacyPanel';
 import { JobsPanel } from './JobsPanel';
 import { Minimap } from './Minimap';
 import { PixelIcon, type PixelIconName } from './PixelIcons';
@@ -11,12 +12,14 @@ import { SettingsPanel } from './SettingsPanel';
 import { TierPanel } from './TierPanel';
 import { TimelapseModal } from './TimelapseModal';
 import { TradePanel } from './TradePanel';
+import { VictoryModal } from './VictoryModal';
 import { formatExtremeWarning, SEASON_SHORT, TEXTS, WEATHER_LABELS } from './i18n';
 
-const SPEED_OPTIONS: { value: SimSpeed; icon: PixelIconName; title: string }[] = [
+const SPEED_OPTIONS: { value: SimSpeed; icon: PixelIconName; title: string; label?: string }[] = [
   { value: 0, icon: 'pause', title: 'Pause (0x)' },
   { value: 1, icon: 'play', title: 'Normal (1x)' },
   { value: 2, icon: 'fastForward', title: 'Cepat (2x)' },
+  { value: 3, icon: 'fastForward', title: 'Sangat Cepat (3x)', label: '3x' },
 ];
 
 function getWeatherIcon(weather: WeatherType, isNight: boolean): PixelIconName {
@@ -66,8 +69,10 @@ export function HudOverlay() {
   const weatherWarning = useGameStore((s) => s.weatherWarning);
   const activeEvent = useGameStore((s) => s.activeEvent);
   const ruinNotification = useGameStore((s) => s.ruinNotification);
+  const hudNotice = useGameStore((s) => s.hudNotice);
   const resolveVillageEvent = useGameStore((s) => s.resolveVillageEvent);
   const dismissRuinNotification = useGameStore((s) => s.dismissRuinNotification);
+  const dismissHudNotice = useGameStore((s) => s.dismissHudNotice);
   const dismissedWarning = useGameStore((s) => s.dismissedWarning);
   const dismissWarning = useGameStore((s) => s.dismissWarning);
   const population = useGameStore((s) => s.population);
@@ -118,6 +123,7 @@ export function HudOverlay() {
               onClick={() => setSpeed(opt.value)}
             >
               <PixelIcon name={opt.icon} size={16} />
+              {opt.label && <span style={{ fontSize: 10, fontWeight: 700, marginLeft: 2 }}>{opt.label}</span>}
             </PixelButton>
           ))}
         </PixelPanel>
@@ -188,6 +194,18 @@ export function HudOverlay() {
                   <PixelIcon name="ironTool" size={14} /> {t.ironTool}
                 </span>
                 <span>{stockpile.ironTool}</span>
+              </div>
+              <div className="warehouse-row">
+                <span className="warehouse-row-left">
+                  <PixelIcon name="ancientEmber" size={14} /> {t.ancientEmber}
+                </span>
+                <span>{stockpile.ancientEmber}</span>
+              </div>
+              <div className="warehouse-row">
+                <span className="warehouse-row-left">
+                  <PixelIcon name="ancientBlueprint" size={14} /> {t.ancientBlueprint}
+                </span>
+                <span>{stockpile.ancientBlueprint}</span>
               </div>
               <div className="warehouse-row">
                 <span className="warehouse-row-left">
@@ -273,6 +291,15 @@ export function HudOverlay() {
             className={`merchant-dot ${merchantPhase === 'PARKED' ? 'parked' : 'traveling'}`}
           />
         </PixelButton>
+
+        <PixelButton
+          className="rail-btn"
+          active={openPanel === 'diplomacy'}
+          title={t.diplomacy}
+          onClick={() => togglePanel('diplomacy')}
+        >
+          <PixelIcon name="diplomacy" size={24} />
+        </PixelButton>
       </div>
 
       {/* Top-Center Banners (Below Resource Bar, Never Overlaps Left Rail) */}
@@ -294,6 +321,35 @@ export function HudOverlay() {
               {t.ruinFound}: {ruinNotification.text}
             </span>
             <PixelButton className="close-btn" onClick={dismissRuinNotification}>
+              <PixelIcon name="cross" size={10} />
+            </PixelButton>
+          </PixelPanel>
+        )}
+
+        {hudNotice && (
+          <PixelPanel className="weather-warning-banner">
+            <PixelIcon
+              name={
+                hudNotice.kind === 'ruin_discovered'
+                  ? 'explore'
+                  : hudNotice.kind === 'tribe_discovered'
+                    ? 'diplomacy'
+                    : hudNotice.kind === 'storm_cinder'
+                      ? 'ancientEmber'
+                      : 'bridge'
+              }
+              size={16}
+            />
+            <span>
+              {hudNotice.kind === 'ruin_discovered'
+                ? t.ruinDiscoveredMsg
+                : hudNotice.kind === 'tribe_discovered'
+                  ? `${t.tribeFoundMsg} ${hudNotice.label ?? ''}!`
+                  : hudNotice.kind === 'storm_cinder'
+                    ? t.stormCinderMsg
+                    : t.unreachableMsg}
+            </span>
+            <PixelButton className="close-btn" onClick={dismissHudNotice}>
               <PixelIcon name="cross" size={10} />
             </PixelButton>
           </PixelPanel>
@@ -347,9 +403,11 @@ export function HudOverlay() {
       {openPanel === 'build' && <BuildPanel />}
       {openPanel === 'jobs' && <JobsPanel />}
       {openPanel === 'trade' && <TradePanel />}
+      {openPanel === 'diplomacy' && <DiplomacyPanel />}
       {openPanel === 'tier' && <TierPanel />}
       {openPanel === 'settings' && <SettingsPanel />}
       <TimelapseModal />
+      <VictoryModal />
 
       {/* Bottom-Left: Settings + Help (?) + Room Tooltip */}
       <div className="hud-bottom-left">

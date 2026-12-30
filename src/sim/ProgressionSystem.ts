@@ -7,9 +7,11 @@ export function getMaxVillagersForTier(tier: number): number {
     case 2:
       return 9;
     case 3:
-      return 14;
+      return 16;
+    case 4:
+      return 28;
     default:
-      return 20;
+      return 40;
   }
 }
 
@@ -19,13 +21,14 @@ export class ProgressionSystem {
     rooms: readonly RoomInfo[],
     villagers: readonly VillagerEntity[],
     stockpile: Stockpile,
-    happiness: number
+    happiness: number,
+    hasPinnacleBuilding = false
   ): TierStatus {
     const maxVillagers = getMaxVillagersForTier(tier);
 
-    if (tier >= 4) {
+    if (tier >= 5) {
       return {
-        tier: 4,
+        tier: 5,
         maxVillagers,
         nextTier: null,
         upgradeCostCoins: 0,
@@ -73,22 +76,43 @@ export class ProgressionSystem {
       };
     }
 
-    // tier === 3 -> 4
-    const hasEightVillagers = villagers.length >= 8;
-    const hasHappiness = happiness >= 80;
-    const hasCoins = stockpile.coins >= 250;
+    if (tier === 3) {
+      // tier === 3 -> 4
+      const hasEightVillagers = villagers.length >= 8;
+      const hasHappiness = happiness >= 80;
+      const hasCoins = stockpile.coins >= 250;
+      const requirements: TierRequirement[] = [
+        { id: 'villagers8', labelKey: 'reqVillagers8', met: hasEightVillagers },
+        { id: 'happiness80', labelKey: 'reqHappiness80', met: hasHappiness },
+        { id: 'coins250', labelKey: 'reqCoins250', met: hasCoins },
+      ];
+      return {
+        tier: 3,
+        maxVillagers,
+        nextTier: 4,
+        upgradeCostCoins: 250,
+        requirements,
+        canUpgrade: hasEightVillagers && hasHappiness && hasCoins,
+      };
+    }
+
+    // tier === 4 -> 5
+    const has16Villagers = villagers.length >= 16;
+    const has2Blueprints = stockpile.ancientBlueprint >= 2;
+    const hasCoins400 = stockpile.coins >= 400;
     const requirements: TierRequirement[] = [
-      { id: 'villagers8', labelKey: 'reqVillagers8', met: hasEightVillagers },
-      { id: 'happiness80', labelKey: 'reqHappiness80', met: hasHappiness },
-      { id: 'coins250', labelKey: 'reqCoins250', met: hasCoins },
+      { id: 'villagers16', labelKey: 'reqVillagers16', met: has16Villagers },
+      { id: 'blueprints2', labelKey: 'reqBlueprints2', met: has2Blueprints },
+      { id: 'pinnacle1', labelKey: 'reqPinnacle1', met: hasPinnacleBuilding },
+      { id: 'coins400', labelKey: 'reqCoins400', met: hasCoins400 },
     ];
     return {
-      tier: 3,
+      tier: 4,
       maxVillagers,
-      nextTier: 4,
-      upgradeCostCoins: 250,
+      nextTier: 5,
+      upgradeCostCoins: 400,
       requirements,
-      canUpgrade: hasEightVillagers && hasHappiness && hasCoins,
+      canUpgrade: has16Villagers && has2Blueprints && hasPinnacleBuilding && hasCoins400,
     };
   }
 }

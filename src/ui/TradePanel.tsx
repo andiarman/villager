@@ -12,6 +12,8 @@ const RESOURCE_ICON: Record<StockpileKey, PixelIconName> = {
   coins: 'coins',
   ironIngot: 'ironIngot',
   ironTool: 'ironTool',
+  ancientEmber: 'ancientEmber',
+  ancientBlueprint: 'ancientBlueprint',
 };
 
 function formatTimer(totalSec: number): string {
@@ -26,6 +28,8 @@ export function TradePanel() {
   const merchantPhase = useGameStore((s) => s.merchantPhase);
   const merchantPortraits = useGameStore((s) => s.merchantPortraits);
   const tradeOffers = useGameStore((s) => s.tradeOffers);
+  const activeRumor = useGameStore((s) => s.activeRumor);
+  const tribes = useGameStore((s) => s.tribes);
   const stockpile = useGameStore((s) => s.stockpile);
   const lang = useGameStore((s) => s.lang);
   const executeTrade = useGameStore((s) => s.executeTrade);
@@ -76,6 +80,28 @@ export function TradePanel() {
         </div>
       )}
 
+      <div
+        className="trade-status-banner"
+        style={{ fontSize: 12, textAlign: 'left', padding: '6px 8px' }}
+      >
+        <strong>{t.valleyRumor}: </strong>
+        {activeRumor ? (
+          <span>
+            {tribes.find((tr) => tr.id === activeRumor.tribeId)?.name ?? activeRumor.tribeId} —{' '}
+            {activeRumor.condition === 'CROP_FAILURE'
+              ? t.rumorCropFailure
+              : activeRumor.condition === 'WOOD_SHORTAGE'
+                ? t.rumorWoodShortage
+                : activeRumor.condition === 'ORE_BOOM'
+                  ? t.rumorOreBoom
+                  : t.rumorFestival}{' '}
+            ({activeRumor.conditionDaysLeft} {t.day})
+          </span>
+        ) : (
+          <span>{t.rumorQuiet}</span>
+        )}
+      </div>
+
       <div className="trade-list">
         {tradeOffers.map((offer) => {
           const canAfford = stockpile[offer.giveResource] >= offer.giveAmount;
@@ -93,6 +119,16 @@ export function TradePanel() {
                   <span>→</span>
                   <PixelIcon name={RESOURCE_ICON[offer.receiveResource]} size={16} />
                   <span>{offer.receiveAmount}</span>
+                  {offer.priceTrend === 'up' && (
+                    <span title={t.priceUpHint} style={{ color: '#2d6a2e', fontWeight: 700, fontSize: 11 }}>
+                      ▲
+                    </span>
+                  )}
+                  {offer.priceTrend === 'down' && (
+                    <span title={t.priceDownHint} style={{ color: '#b83b28', fontWeight: 700, fontSize: 11 }}>
+                      ▼
+                    </span>
+                  )}
                 </span>
               )}
               <PixelButton

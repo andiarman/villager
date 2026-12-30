@@ -39,6 +39,7 @@ interface LightSource {
   y: number;
   radius: number;
   phase: number;
+  isFurnace?: boolean;
 }
 
 interface WorkParticle {
@@ -68,11 +69,13 @@ const WEATHER_POOL_SIZE = 120;
 interface VillagerVisual {
   variant: VillagerVariant;
   sprite: Sprite;
+  carrySprite: Sprite;
   label: Text;
   idleBubble: Sprite;
   sleepBubble: Sprite;
   coldBubble: Sprite;
   chatBubble: Sprite;
+  emoteSprite: Sprite;
   animAccumMs: number;
   frameIndex: number;
 }
@@ -179,6 +182,12 @@ export class ColonyRenderer {
   private weatherSpawnAccumMs = 0;
   private elapsedRenderMs = 0;
   private readonly villagerVisuals = new Map<string, VillagerVisual>();
+  private readonly tribeNpcVisuals = new Map<
+    string,
+    { sprite: Sprite; carry: Sprite; emote: Sprite }
+  >();
+  private readonly tribeCourierVisuals = new Map<string, { sprite: Sprite; carry: Sprite }>();
+  private readonly caravanVisuals = new Map<string, { vehicle: Sprite; npc: Sprite }>();
   private merchantVehicleSprite: Sprite | null = null;
   private merchantSnowSprite: Sprite | null = null;
   private merchantAutumnSprite: Sprite | null = null;
@@ -323,6 +332,7 @@ export class ColonyRenderer {
       this.elapsedRenderMs += ticker.deltaMS;
       this.syncVillagerEntities();
       this.syncVillagersAndOcclusion(ticker.deltaMS, snap.tick);
+      this.syncTribeVillagers();
       this.syncMerchantNpc(snap, ticker.deltaMS);
       this.syncTaskOverlays();
       this.syncGhostPreview();
@@ -774,7 +784,9 @@ export class ColonyRenderer {
       ? [...this.lightSources, this.merchantDynamicLight]
       : this.lightSources;
 
+    const furnacesLit = this.engine.getSnapshot().furnacesLit;
     for (const light of lights) {
+      if (light.isFurnace && !furnacesLit) continue;
       const flicker =
         1 +
         Math.sin(this.elapsedRenderMs * 0.008 + light.phase) * 0.035 +
@@ -815,6 +827,10 @@ export class ColonyRenderer {
     const bounds = this.camera.getViewportWorldBounds(
       this.hostElement.clientWidth,
       this.hostElement.clientHeight
+    );
+    this.engine.setCameraFocus(
+      (bounds.minX + bounds.maxX) / (2 * TILE_SIZE),
+      (bounds.minY + bounds.maxY) / (2 * TILE_SIZE)
     );
     const chunkPx = CHUNK_SIZE * TILE_SIZE;
     const minCx = Math.max(MIN_CHUNK_COORD, Math.floor(bounds.minX / chunkPx) - 1);
@@ -1177,7 +1193,7 @@ export class ColonyRenderer {
       snowContainer.addChild(snowDoor);
     }
 
-    if (tile.resource === 'ore_deposit') {
+    if (tile.resource === 'ore_deposit' || tile.resource === 'cinder_deposit') {
       const snowOre = new Sprite(this.textures.seasonal.snowCapOre);
       snowOre.anchor.set(0.5, 0.85);
       snowOre.position.set(basePx + TILE_SIZE / 2, basePy);
@@ -1228,6 +1244,56 @@ export class ColonyRenderer {
       autumnTower.anchor.set(0.5, 1);
       autumnTower.position.set(basePx + TILE_SIZE / 2, basePy);
       autumnContainer.addChild(autumnTower);
+    } else if (tile.prop === 'outpost_banner') {
+      const snowOutpost = new Sprite(this.textures.seasonal.snowCapProp);
+      snowOutpost.anchor.set(0.5, 1);
+      snowOutpost.position.set(basePx + TILE_SIZE / 2, basePy - 20);
+      snowContainer.addChild(snowOutpost);
+
+      const autumnOutpost = new Sprite(this.textures.seasonal.autumnLeavesWall);
+      autumnOutpost.anchor.set(0.5, 1);
+      autumnOutpost.position.set(basePx + TILE_SIZE / 2, basePy - 16);
+      autumnContainer.addChild(autumnOutpost);
+    } else if (tile.prop === 'blast_furnace') {
+      const snowBlast = new Sprite(this.textures.seasonal.snowCapSmelter);
+      snowBlast.anchor.set(0.5, 1);
+      snowBlast.position.set(basePx + TILE_SIZE / 2, basePy - 20);
+      snowContainer.addChild(snowBlast);
+
+      const autumnBlast = new Sprite(this.textures.seasonal.autumnLeavesWall);
+      autumnBlast.anchor.set(0.5, 1);
+      autumnBlast.position.set(basePx + TILE_SIZE / 2, basePy - 10);
+      autumnContainer.addChild(autumnBlast);
+    } else if (tile.prop === 'watermill') {
+      const snowMill = new Sprite(this.textures.seasonal.snowCapStall);
+      snowMill.anchor.set(0.5, 1);
+      snowMill.position.set(basePx + TILE_SIZE / 2, basePy - 16);
+      snowContainer.addChild(snowMill);
+
+      const autumnMill = new Sprite(this.textures.seasonal.autumnLeavesStall);
+      autumnMill.anchor.set(0.5, 1);
+      autumnMill.position.set(basePx + TILE_SIZE / 2, basePy - 14);
+      autumnContainer.addChild(autumnMill);
+    } else if (tile.prop === 'covenant_hall') {
+      const snowHall = new Sprite(this.textures.seasonal.snowCapStall);
+      snowHall.anchor.set(0.5, 1);
+      snowHall.position.set(basePx + TILE_SIZE / 2, basePy - 24);
+      snowContainer.addChild(snowHall);
+
+      const autumnHall = new Sprite(this.textures.seasonal.autumnLeavesStall);
+      autumnHall.anchor.set(0.5, 1);
+      autumnHall.position.set(basePx + TILE_SIZE / 2, basePy - 20);
+      autumnContainer.addChild(autumnHall);
+    } else if (tile.prop === 'tribe_banner') {
+      const snowBanner = new Sprite(this.textures.seasonal.snowCapProp);
+      snowBanner.anchor.set(0.5, 1);
+      snowBanner.position.set(basePx + TILE_SIZE / 2, basePy - 16);
+      snowContainer.addChild(snowBanner);
+
+      const autumnBanner = new Sprite(this.textures.seasonal.autumnLeavesWall);
+      autumnBanner.anchor.set(0.5, 1);
+      autumnBanner.position.set(basePx + TILE_SIZE / 2, basePy - 12);
+      autumnContainer.addChild(autumnBanner);
     }
 
     if (
@@ -1494,6 +1560,18 @@ export class ColonyRenderer {
       ore.position.set(basePx + TILE_SIZE / 2, basePy);
       ore.zIndex = basePy;
       ySprites.push(ore);
+    } else if (tile.resource === 'cinder_deposit') {
+      const cinder = new Sprite(this.textures.cinderDeposit);
+      cinder.anchor.set(0.5, 0.85);
+      cinder.position.set(basePx + TILE_SIZE / 2, basePy);
+      cinder.zIndex = basePy;
+      ySprites.push(cinder);
+      lightSources.push({
+        x: basePx + 8,
+        y: basePy - 8,
+        radius: 44,
+        phase: tile.x * 2.1 + tile.y,
+      });
     }
 
     if (tile.resource === 'berry_bush' || tile.resource === 'berry_bush_empty') {
@@ -1613,14 +1691,14 @@ export class ColonyRenderer {
       oven.position.set(basePx, basePy);
       oven.zIndex = basePy;
       ySprites.push(oven);
-      lightSources.push({ x: basePx + 8, y: basePy - 8, radius: 56, phase: tile.x * 2.3 + tile.y });
+      lightSources.push({ x: basePx + 8, y: basePy - 8, radius: 56, phase: tile.x * 2.3 + tile.y, isFurnace: true });
     } else if (tile.prop === 'smelter') {
       const smelter = new Sprite(this.textures.smelter);
       smelter.anchor.set(0, 1);
       smelter.position.set(basePx, basePy);
       smelter.zIndex = basePy;
       ySprites.push(smelter);
-      lightSources.push({ x: basePx + 8, y: basePy - 7, radius: 68, phase: tile.x * 1.9 + tile.y });
+      lightSources.push({ x: basePx + 8, y: basePy - 7, radius: 68, phase: tile.x * 1.9 + tile.y, isFurnace: true });
     } else if (tile.prop === 'anvil') {
       const anvil = new Sprite(this.textures.anvil);
       anvil.anchor.set(0, 1);
@@ -1639,6 +1717,59 @@ export class ColonyRenderer {
         radius: 92,
         phase: tile.x * 1.3 + tile.y,
       });
+    } else if (tile.prop === 'outpost_banner') {
+      const banner = new Sprite(this.textures.outpostBanner[0]);
+      banner.anchor.set(0.5, 1);
+      banner.position.set(basePx + TILE_SIZE / 2, basePy);
+      banner.zIndex = basePy;
+      ySprites.push(banner);
+      lightSources.push({
+        x: basePx + TILE_SIZE / 2 - 4,
+        y: basePy - 22,
+        radius: 84,
+        phase: tile.x * 1.7 + tile.y,
+      });
+    } else if (tile.prop === 'blast_furnace') {
+      const bf = new Sprite(this.textures.blastFurnace);
+      bf.anchor.set(0.5, 1);
+      bf.position.set(basePx + TILE_SIZE / 2, basePy);
+      bf.zIndex = basePy;
+      ySprites.push(bf);
+      lightSources.push({
+        x: basePx + TILE_SIZE / 2,
+        y: basePy - 8,
+        radius: 104,
+        phase: tile.x * 2.1 + tile.y,
+        isFurnace: true,
+      });
+    } else if (tile.prop === 'watermill') {
+      const frame =
+        this.engine.seasonSystem.season === 'WINTER'
+          ? 0
+          : Math.floor(this.elapsedRenderMs / 200) % 4;
+      const mill = new Sprite(this.textures.watermillFrames[frame]);
+      mill.anchor.set(0.5, 1);
+      mill.position.set(basePx + TILE_SIZE / 2, basePy);
+      mill.zIndex = basePy;
+      ySprites.push(mill);
+    } else if (tile.prop === 'covenant_hall') {
+      const hall = new Sprite(this.textures.covenantHall);
+      hall.anchor.set(0.5, 1);
+      hall.position.set(basePx + TILE_SIZE / 2, basePy);
+      hall.zIndex = basePy;
+      ySprites.push(hall);
+      lightSources.push({
+        x: basePx + TILE_SIZE / 2,
+        y: basePy - 8,
+        radius: 96,
+        phase: tile.x * 1.5 + tile.y,
+      });
+    } else if (tile.prop === 'tribe_banner') {
+      const tb = new Sprite(this.textures.tribeBanners[tile.tribeOwnerId ?? 'rimba']);
+      tb.anchor.set(0.5, 1);
+      tb.position.set(basePx + TILE_SIZE / 2, basePy);
+      tb.zIndex = basePy;
+      ySprites.push(tb);
     }
   }
 
@@ -1650,6 +1781,11 @@ export class ColonyRenderer {
       const sprite = new Sprite(this.textures.villagerFrames[v.variant][0]);
       sprite.anchor.set(0.5, 1);
       this.ySortedLayer.addChild(sprite);
+
+      const carrySprite = new Sprite(this.textures.carryItems.wood);
+      carrySprite.anchor.set(0.5, 1);
+      carrySprite.visible = false;
+      this.ySortedLayer.addChild(carrySprite);
 
       const label = new Text({
         text: v.name,
@@ -1679,14 +1815,21 @@ export class ColonyRenderer {
       chatBubble.anchor.set(0.5, 1);
       this.uiOverlayLayer.addChild(chatBubble);
 
+      const emoteSprite = new Sprite(this.textures.emoteBubbles.chat);
+      emoteSprite.anchor.set(0.5, 1);
+      emoteSprite.visible = false;
+      this.uiOverlayLayer.addChild(emoteSprite);
+
       this.villagerVisuals.set(v.id, {
         variant: v.variant,
         sprite,
+        carrySprite,
         label,
         idleBubble,
         sleepBubble,
         coldBubble,
         chatBubble,
+        emoteSprite,
         animAccumMs: 0,
         frameIndex: 0,
       });
@@ -1744,6 +1887,222 @@ export class ColonyRenderer {
     this.merchantLabel = label;
     this.lastMerchantId = snap.activeMerchant.id;
     this.uiOverlayLayer.addChild(label);
+  }
+
+  private syncTribeVillagers(): void {
+    if (!this.textures) return;
+    const walkFrame = Math.floor(this.elapsedRenderMs / 160) % 4;
+    const activeIds = new Set<string>();
+
+    for (const npc of this.engine.tribeSystem.tribeVillagers) {
+      const cx = Math.floor(npc.x / CHUNK_SIZE);
+      const cy = Math.floor(npc.y / CHUNK_SIZE);
+      const chunk = this.chunkCache.get(`${cx},${cy}`);
+      if (!chunk || !chunk.attached) {
+        const existing = this.tribeNpcVisuals.get(npc.id);
+        if (existing) {
+          existing.sprite.visible = false;
+          existing.carry.visible = false;
+          existing.emote.visible = false;
+        }
+        continue;
+      }
+
+      activeIds.add(npc.id);
+      let vis = this.tribeNpcVisuals.get(npc.id);
+      if (!vis) {
+        const sprite = new Sprite(this.textures.tribeVillagerFrames[npc.tribeId][0]);
+        sprite.anchor.set(0.5, 1);
+        this.ySortedLayer.addChild(sprite);
+
+        const carry = new Sprite(this.textures.carryItems.wood);
+        carry.anchor.set(0.5, 1);
+        carry.visible = false;
+        this.ySortedLayer.addChild(carry);
+
+        const emote = new Sprite(this.textures.emoteBubbles.chat);
+        emote.anchor.set(0.5, 1);
+        emote.visible = false;
+        this.uiOverlayLayer.addChild(emote);
+
+        vis = { sprite, carry, emote };
+        this.tribeNpcVisuals.set(npc.id, vis);
+      }
+
+      vis.sprite.visible = true;
+      const frame = npc.state === 'MOVING' ? walkFrame : 0;
+      vis.sprite.texture = this.textures.tribeVillagerFrames[npc.tribeId][frame];
+      const px = Math.round(npc.x * TILE_SIZE);
+      const py = Math.round(npc.y * TILE_SIZE);
+      vis.sprite.position.set(px, py);
+      vis.sprite.scale.x = npc.facing === 'left' ? -1 : 1;
+      vis.sprite.zIndex = npc.state === 'SLEEPING' ? py - 6 : py;
+
+      if (npc.carryingItem && npc.state !== 'SLEEPING') {
+        vis.carry.texture = this.textures.carryItems[npc.carryingItem];
+        vis.carry.position.set(px + (npc.facing === 'left' ? -4 : 4), py - 5);
+        vis.carry.zIndex = py + 1;
+        vis.carry.visible = true;
+      } else {
+        vis.carry.visible = false;
+      }
+
+      if (npc.emote && npc.state !== 'MOVING') {
+        const bKey = npc.emote === 'rest' ? 'warm' : npc.emote;
+        vis.emote.texture = this.textures.emoteBubbles[bKey];
+        vis.emote.position.set(px, py - 24);
+        vis.emote.visible = true;
+      } else {
+        vis.emote.visible = false;
+      }
+
+      if (npc.state === 'WORKING' && Math.random() < 0.08 && this.particles.length < 180) {
+        const color = npc.tribeId === 'penempa' ? 0xffa630 : npc.tribeId === 'hilir' ? 0x8ad4e6 : 0xc88a4b;
+        this.particles.push({
+          x: px + (Math.random() - 0.5) * 6,
+          y: py - 6,
+          vx: (Math.random() - 0.5) * 0.02,
+          vy: -0.02,
+          lifeMs: 0,
+          maxLifeMs: 360,
+          color,
+        });
+      }
+    }
+
+    for (const [id, vis] of this.tribeNpcVisuals.entries()) {
+      if (!activeIds.has(id)) {
+        vis.sprite.visible = false;
+        vis.carry.visible = false;
+        vis.emote.visible = false;
+      }
+    }
+
+    // Couriers
+    const activeCouriers = new Set<string>();
+    for (const c of this.engine.tribeSystem.tribeCouriers) {
+      const cx = Math.floor(c.x / CHUNK_SIZE);
+      const cy = Math.floor(c.y / CHUNK_SIZE);
+      const chunk = this.chunkCache.get(`${cx},${cy}`);
+      if (!chunk || !chunk.attached) {
+        const existing = this.tribeCourierVisuals.get(c.id);
+        if (existing) {
+          existing.sprite.visible = false;
+          existing.carry.visible = false;
+        }
+        continue;
+      }
+
+      activeCouriers.add(c.id);
+      let cVis = this.tribeCourierVisuals.get(c.id);
+      if (!cVis) {
+        const sprite = new Sprite(this.textures.tribeVillagerFrames[c.fromTribeId][0]);
+        sprite.anchor.set(0.5, 1);
+        this.ySortedLayer.addChild(sprite);
+
+        const carry = new Sprite(this.textures.carryItems.bread);
+        carry.anchor.set(0.5, 1);
+        this.ySortedLayer.addChild(carry);
+
+        cVis = { sprite, carry };
+        this.tribeCourierVisuals.set(c.id, cVis);
+      }
+      const frame = c.phase === 'VISITING' ? 0 : walkFrame;
+      cVis.sprite.texture = this.textures.tribeVillagerFrames[c.fromTribeId][frame];
+      const px = Math.round(c.x * TILE_SIZE);
+      const py = Math.round(c.y * TILE_SIZE);
+      cVis.sprite.position.set(px, py);
+      cVis.sprite.scale.x = c.facing === 'left' ? -1 : 1;
+      cVis.sprite.zIndex = py;
+      cVis.sprite.visible = true;
+
+      cVis.carry.position.set(px + (c.facing === 'left' ? -4 : 4), py - 5);
+      cVis.carry.zIndex = py + 1;
+      cVis.carry.visible = true;
+    }
+
+    for (const [id, cVis] of this.tribeCourierVisuals.entries()) {
+      if (!activeCouriers.has(id)) {
+        cVis.sprite.visible = false;
+        cVis.carry.visible = false;
+      }
+    }
+
+    // Regional Merchant Caravans
+    const activeCaravans = new Set<string>();
+    const stallFrame = Math.floor(this.elapsedRenderMs / 450) % 2;
+    for (const car of this.engine.tribeSystem.regionalCaravans) {
+      const cx = Math.floor(car.x / CHUNK_SIZE);
+      const cy = Math.floor(car.y / CHUNK_SIZE);
+      const chunk = this.chunkCache.get(`${cx},${cy}`);
+      if (!chunk || !chunk.attached) {
+        const existing = this.caravanVisuals.get(car.id);
+        if (existing) {
+          existing.vehicle.visible = false;
+          existing.npc.visible = false;
+        }
+        continue;
+      }
+
+      activeCaravans.add(car.id);
+      let vis = this.caravanVisuals.get(car.id);
+      if (!vis) {
+        const vehicle = new Sprite(this.textures.merchantCarts[car.merchantVariant][0]);
+        vehicle.anchor.set(0.5, 1);
+        this.ySortedLayer.addChild(vehicle);
+
+        const npc = new Sprite(this.textures.merchants[car.merchantVariant][0]);
+        npc.anchor.set(0.5, 1);
+        this.ySortedLayer.addChild(npc);
+
+        vis = { vehicle, npc };
+        this.caravanVisuals.set(car.id, vis);
+      }
+
+      const px = Math.round(car.x * TILE_SIZE);
+      const py = Math.round(car.y * TILE_SIZE);
+      vis.vehicle.visible = true;
+      vis.npc.visible = true;
+
+      if (car.phase === 'TRADING') {
+        vis.vehicle.texture = this.textures.merchantStalls[car.merchantVariant][stallFrame];
+        vis.vehicle.scale.x = 1;
+        vis.vehicle.position.set(px, py);
+        vis.vehicle.zIndex = py;
+
+        vis.npc.texture = this.textures.merchants[car.merchantVariant][stallFrame];
+        vis.npc.position.set(px - 20, py + 2);
+        vis.npc.zIndex = py + 1;
+      } else {
+        vis.vehicle.texture = this.textures.merchantCarts[car.merchantVariant][walkFrame];
+        vis.vehicle.scale.x = car.facing === 'right' ? -1 : 1;
+        vis.vehicle.position.set(px, py);
+        vis.vehicle.zIndex = py;
+
+        vis.npc.texture = this.textures.merchants[car.merchantVariant][0];
+        vis.npc.position.set(px + (car.facing === 'right' ? -16 : 16), py + 2);
+        vis.npc.zIndex = py + 1;
+
+        if (Math.random() < 0.15 && this.particles.length < 180) {
+          this.particles.push({
+            x: px + (car.facing === 'right' ? -10 : 10),
+            y: py - 2,
+            vx: 0,
+            vy: -0.01,
+            lifeMs: 0,
+            maxLifeMs: 360,
+            color: 0xb89c72,
+          });
+        }
+      }
+    }
+
+    for (const [id, vis] of this.caravanVisuals.entries()) {
+      if (!activeCaravans.has(id)) {
+        vis.vehicle.visible = false;
+        vis.npc.visible = false;
+      }
+    }
   }
 
   private syncMerchantNpc(snap: SimSnapshot, deltaMS: number): void {
@@ -1889,14 +2248,68 @@ export class ColonyRenderer {
       vis.sprite.position.set(px, py);
       vis.sprite.zIndex = isSleeping ? bedBaseY - 2 : py;
 
+      if (v.carryingItem && !isSleeping) {
+        vis.carrySprite.texture = this.textures.carryItems[v.carryingItem];
+        vis.carrySprite.position.set(px + 4, py - 5);
+        vis.carrySprite.zIndex = py + 1;
+        vis.carrySprite.visible = true;
+      } else {
+        vis.carrySprite.visible = false;
+      }
+
+      if (v.taskState === 'WORKING' && isSimRunning && Math.random() < 0.09 && this.particles.length < 180) {
+        const task = v.currentTaskId ? this.engine.taskManager.getTask(v.currentTaskId) : null;
+        const pColor =
+          task?.type === 'CRAFT_TOOL' || task?.type === 'SMELT_IRON'
+            ? 0xffa630
+            : task?.category === 'farm'
+              ? 0x8ad4e6
+              : 0xc88a4b;
+        this.particles.push({
+          x: px + (Math.random() - 0.5) * 6,
+          y: py - 6,
+          vx: (Math.random() - 0.5) * 0.025,
+          vy: -0.025,
+          lifeMs: 0,
+          maxLifeMs: 360,
+          color: pColor,
+        });
+      }
+
       vis.label.position.set(px, (isSleeping ? bedBaseY : py) + 1);
       const isCold = v.warmth < 30;
       const isChatting = currentTick < v.chattingUntilTick;
+      const hasActivity = v.idleActivity && v.idleActivity !== 'NONE';
       vis.coldBubble.visible = isCold;
       vis.coldBubble.position.set(px, py - 24);
       vis.chatBubble.visible = !isCold && isChatting;
       vis.chatBubble.position.set(px, py - 24);
-      vis.idleBubble.visible = !isCold && !isChatting && v.taskState === 'IDLE';
+
+      if (!isCold && !isChatting && hasActivity && v.taskState !== 'SLEEPING') {
+        const emoteKey =
+          v.idleActivity === 'BROWSE_MERCHANT'
+            ? 'bread'
+            : v.idleActivity === 'WARM_GATHER'
+              ? 'music'
+              : v.idleActivity === 'TEND_GARDEN'
+                ? 'heart'
+                : v.idleActivity === 'INSPECT_CRATE'
+                  ? 'work'
+                  : 'chat';
+        vis.emoteSprite.texture = this.textures.emoteBubbles[emoteKey];
+        vis.emoteSprite.position.set(px, py - 24);
+        vis.emoteSprite.visible = true;
+      } else {
+        vis.emoteSprite.visible = false;
+      }
+
+      vis.idleBubble.visible =
+        !isCold &&
+        !isChatting &&
+        !hasActivity &&
+        v.taskState === 'IDLE' &&
+        (v.idleCooldownTicks ?? 0) === 0 &&
+        !v.isWaitingPath;
       vis.idleBubble.position.set(px, py - 24);
       vis.sleepBubble.visible = !isCold && v.taskState === 'SLEEPING';
       vis.sleepBubble.position.set(px, py - 24);
@@ -1947,6 +2360,10 @@ export class ColonyRenderer {
       else if (task.type === 'build_road') blueprintTex = this.textures.roads[0];
       else if (task.type === 'build_bridge') blueprintTex = this.textures.bridgeWood;
       else if (task.type === 'build_watchtower') blueprintTex = this.textures.watchtower;
+      else if (task.type === 'build_outpost') blueprintTex = this.textures.outpostBanner[0];
+      else if (task.type === 'build_blast_furnace') blueprintTex = this.textures.blastFurnace;
+      else if (task.type === 'build_watermill') blueprintTex = this.textures.watermillFrames[0];
+      else if (task.type === 'build_covenant_hall') blueprintTex = this.textures.covenantHall;
       else if (task.type === 'plant_wheat') blueprintTex = this.textures.farmland;
 
       if (blueprintTex) {
@@ -1962,7 +2379,11 @@ export class ColonyRenderer {
           task.type === 'build_oven' ||
           task.type === 'build_smelter' ||
           task.type === 'build_anvil' ||
-          task.type === 'build_watchtower'
+          task.type === 'build_watchtower' ||
+          task.type === 'build_outpost' ||
+          task.type === 'build_blast_furnace' ||
+          task.type === 'build_watermill' ||
+          task.type === 'build_covenant_hall'
         ) {
           ghost.anchor.set(0, 1);
           ghost.position.set(px, py + TILE_SIZE);
@@ -1972,6 +2393,14 @@ export class ColonyRenderer {
         ghost.alpha = 0.5;
         ghost.tint = 0xc9e8a8;
         this.taskOverlayContainer.addChild(ghost);
+      }
+
+      if (task.type === 'EXPLORE') {
+        const flagSprite = new Sprite(this.textures.exploreFlag[this.merchantIdleFrame]);
+        flagSprite.anchor.set(0, 1);
+        flagSprite.position.set(px, py + TILE_SIZE);
+        this.taskOverlayContainer.addChild(flagSprite);
+        continue;
       }
 
       const marker = new Sprite(this.textures.taskMarker);
@@ -1987,15 +2416,31 @@ export class ColonyRenderer {
   }
 
   private syncGhostPreview(): void {
-    if (!this.textures || this.toolMode === 'none' || !this.hoveredTile) {
+    if (!this.textures || !this.hoveredTile) {
       this.ghostContainer.visible = false;
       return;
     }
 
-    this.ghostContainer.visible = true;
     const { x, y } = this.hoveredTile;
     const px = x * TILE_SIZE;
     const py = y * TILE_SIZE;
+    const hoveredCell = this.engine.grid.getTile(x, y);
+
+    if (this.toolMode === 'none') {
+      if (hoveredCell?.prop === 'outpost_banner') {
+        this.ghostContainer.visible = true;
+        this.ghostHighlight.clear();
+        this.ghostHighlight
+          .circle(px + TILE_SIZE / 2, py + TILE_SIZE / 2, 14 * TILE_SIZE)
+          .stroke({ width: 1.5, color: 0xa855f7, alpha: 0.75 });
+        if (this.ghostSprite) this.ghostSprite.visible = false;
+      } else {
+        this.ghostContainer.visible = false;
+      }
+      return;
+    }
+
+    this.ghostContainer.visible = true;
     const valid = this.engine.canApplyToolAtTile(this.toolMode, x, y);
 
     this.ghostHighlight.clear();
@@ -2003,6 +2448,11 @@ export class ColonyRenderer {
       .rect(px, py, TILE_SIZE, TILE_SIZE)
       .fill({ color: valid ? 0x84cc16 : 0xef4444, alpha: 0.25 })
       .stroke({ width: 1, color: valid ? 0xa3e635 : 0xf87171, alpha: 0.9 });
+    if (this.toolMode === 'build_outpost') {
+      this.ghostHighlight
+        .circle(px + TILE_SIZE / 2, py + TILE_SIZE / 2, 14 * TILE_SIZE)
+        .stroke({ width: 1.5, color: valid ? 0xa855f7 : 0xf87171, alpha: 0.7 });
+    }
 
     let previewTex = null;
     if (this.toolMode === 'build_wall') previewTex = this.textures.walls[0];
@@ -2019,7 +2469,12 @@ export class ColonyRenderer {
     else if (this.toolMode === 'build_road') previewTex = this.textures.roads[0];
     else if (this.toolMode === 'build_bridge') previewTex = this.textures.bridgeWood;
     else if (this.toolMode === 'build_watchtower') previewTex = this.textures.watchtower;
+    else if (this.toolMode === 'build_outpost') previewTex = this.textures.outpostBanner[0];
+    else if (this.toolMode === 'build_blast_furnace') previewTex = this.textures.blastFurnace;
+    else if (this.toolMode === 'build_watermill') previewTex = this.textures.watermillFrames[0];
+    else if (this.toolMode === 'build_covenant_hall') previewTex = this.textures.covenantHall;
     else if (this.toolMode === 'farm_plot') previewTex = this.textures.farmland;
+    else if (this.toolMode === 'explore') previewTex = this.textures.exploreFlag[0];
 
     if (previewTex) {
       if (!this.ghostSprite) {
@@ -2040,7 +2495,12 @@ export class ColonyRenderer {
         this.toolMode === 'build_oven' ||
         this.toolMode === 'build_smelter' ||
         this.toolMode === 'build_anvil' ||
-        this.toolMode === 'build_watchtower'
+        this.toolMode === 'build_watchtower' ||
+        this.toolMode === 'build_outpost' ||
+        this.toolMode === 'build_blast_furnace' ||
+        this.toolMode === 'build_watermill' ||
+        this.toolMode === 'build_covenant_hall' ||
+        this.toolMode === 'explore'
       ) {
         this.ghostSprite.anchor.set(0, 1);
         this.ghostSprite.position.set(px, py + TILE_SIZE);

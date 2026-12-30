@@ -1,16 +1,24 @@
 import { World } from 'miniplex';
+import { getWorldZone } from './ChunkSystem';
 import { EventSystem } from './EventSystem';
 import { FogOfWarSystem } from './FogOfWarSystem';
 import { GridSystem } from './GridSystem';
+import { GuildSystem } from './GuildSystem';
 import { MERCHANT_PARKING_TILE, MerchantSystem } from './MerchantSystem';
+import { OutpostSystem } from './OutpostSystem';
 import { PathfindingClient } from './PathfindingClient';
 import { getMaxVillagersForTier, ProgressionSystem } from './ProgressionSystem';
 import { RoomSystem } from './RoomSystem';
 import { SEASONS_ORDER, SeasonSystem } from './SeasonSystem';
 import { TaskManager } from './TaskManager';
+import { TribeSystem } from './TribeSystem';
 import { WeatherSystem } from './WeatherSystem';
-import type {
-  BedHoverInfo,
+import {
+  TICKS_PER_DAY,
+  type BedHoverInfo,
+  type CarryItemType,
+  type GuildId,
+  type IdleActivity,
   JobCategory,
   SeasonType,
   SerializedSimState,
@@ -21,6 +29,7 @@ import type {
   Stockpile,
   TaskItem,
   ToolMode,
+  TribeId,
   VillagerEntity,
   VillagerTrait,
   WeatherType,
@@ -32,8 +41,8 @@ export type NewDayListener = (snapshot: SimSnapshot) => void;
 
 const FIXED_TICK_MS = 100;
 const VILLAGER_SPEED_TILES_PER_TICK = 0.28;
-const MERCHANT_ROTATION_TICKS = 600;
-const DAY_LENGTH_TICKS = 600; // 60s full day-night cycle at 1x speed
+const MERCHANT_ROTATION_TICKS = TICKS_PER_DAY;
+const DAY_LENGTH_TICKS = TICKS_PER_DAY; // 2400 ticks full day-night cycle
 
 const TRAITS_POOL: readonly VillagerTrait[] = [
   'HARDWORKER',
@@ -50,7 +59,12 @@ const RECRUIT_NAMES: { name: string; variant: 'hana' | 'budi' | 'eight' }[] = [
   { name: 'Tono', variant: 'eight' },
 ];
 
-const TOOL_COST: Partial<Record<ToolMode, { wood?: number; ore?: number; ironIngot?: number }>> = {
+const TOOL_COST: Partial<
+  Record<
+    ToolMode,
+    { wood?: number; ore?: number; ironIngot?: number; ancientEmber?: number; ancientBlueprint?: number }
+  >
+> = {
   build_wall: { wood: 2 },
   build_door: { wood: 2 },
   build_floor: { wood: 1 },
@@ -65,6 +79,10 @@ const TOOL_COST: Partial<Record<ToolMode, { wood?: number; ore?: number; ironIng
   build_smelter: { wood: 3, ore: 3 },
   build_anvil: { wood: 2, ironIngot: 2 },
   build_watchtower: { wood: 4, ore: 2 },
+  build_outpost: { wood: 6, ore: 4, ironIngot: 1 },
+  build_blast_furnace: { wood: 6, ore: 6, ironIngot: 3, ancientBlueprint: 1 },
+  build_watermill: { wood: 6, ore: 4, ironIngot: 2, ancientBlueprint: 1 },
+  build_covenant_hall: { wood: 12, ore: 8, ironIngot: 4, ancientEmber: 2, ancientBlueprint: 2 },
 };
 
 export class SimulationEngine {
@@ -78,6 +96,9 @@ export class SimulationEngine {
   public readonly eventSystem = new EventSystem();
   public readonly seasonSystem = new SeasonSystem();
   public readonly weatherSystem = new WeatherSystem();
+  public readonly tribeSystem: TribeSystem;
+  public readonly outpostSystem = new OutpostSystem();
+  public readonly guildSystem = new GuildSystem();
   public readonly pathfindingClient = new PathfindingClient();
 
   private readonly stockpile: Stockpile = {
@@ -88,7 +109,17 @@ export class SimulationEngine {
     coins: 10,
     ironIngot: 0,
     ironTool: 0,
+    ancientEmber: 0,
+    ancientBlueprint: 0,
   };
+  private winterFuelTicks = 0;
+  private furnacesLit = true;
+  private covenantCompleted = false;
+  private ruinsExploredCount = 0;
+  private cameraFocusX = 30;
+  private cameraFocusY = 30;
+  private autoMaintainEnabled = true;
+  private marketSaturation: Record<string, number> = {};
   private villageTier = 1;
   private tickCount = 0;
   private dayCount = 1;
@@ -103,12 +134,21 @@ export class SimulationEngine {
   private readonly berryRegrowList: { x: number; y: number; daysLeft: number }[] = [];
   private ruinNotification: { id: number; text: string } | null = null;
   private nextRuinNotifId = 1;
+  private hudNotice: {
+    id: number;
+    kind: 'ruin_discovered' | 'unreachable' | 'tribe_discovered' | 'storm_cinder';
+    label?: string;
+  } | null = null;
+  private nextHudNoticeId = 1;
+  private readonly taskPathFailCounts = new Map<string, number>();
   private readonly listeners = new Set<SimListener>();
   private readonly soundListeners = new Set<SoundListener>();
   private readonly newDayListeners = new Set<NewDayListener>();
 
   constructor(seed = 2026) {
     this.grid = new GridSystem(seed);
+    this.tribeSystem = new TribeSystem(seed);
+    this.tribeSystem.initializeSettlements(this.grid);
     this.roomSystem.recompute(this.grid);
     this.fogSystem.revealRadius(28.5, 30.5, 16);
     this.spawnInitialVillagers();
@@ -127,7 +167,10 @@ export class SimulationEngine {
       energy: 95,
       warmth: 95,
       hasIronTool: false,
+      toolDurability: 0,
       trait: 'CHEERFUL',
+      guildId: 'general',
+      assignedOutpostId: null,
       chattingUntilTick: 0,
       socialCooldownUntilTick: 0,
       taskState: 'IDLE',
@@ -148,7 +191,10 @@ export class SimulationEngine {
       energy: 90,
       warmth: 95,
       hasIronTool: false,
+      toolDurability: 0,
       trait: 'COLD_RESISTANT',
+      guildId: 'general',
+      assignedOutpostId: null,
       chattingUntilTick: 0,
       socialCooldownUntilTick: 0,
       taskState: 'IDLE',
@@ -169,7 +215,10 @@ export class SimulationEngine {
       energy: 92,
       warmth: 95,
       hasIronTool: false,
+      toolDurability: 0,
       trait: 'HARDWORKER',
+      guildId: 'general',
+      assignedOutpostId: null,
       chattingUntilTick: 0,
       socialCooldownUntilTick: 0,
       taskState: 'IDLE',
@@ -228,7 +277,8 @@ export class SimulationEngine {
 
   public queueSmeltIron(): boolean {
     if (this.villageTier < 2 || this.stockpile.ore < 2 || this.stockpile.wood < 1) return false;
-    const smelter = this.grid.getAllTiles().find((t) => t.prop === 'smelter');
+    const blast = this.grid.getAllTiles().find((t) => t.prop === 'blast_furnace');
+    const smelter = blast ?? this.grid.getAllTiles().find((t) => t.prop === 'smelter');
     if (!smelter) return false;
     const enqueued = this.taskManager.enqueueTask('SMELT_IRON', smelter.x, smelter.y);
     if (enqueued) {
@@ -254,30 +304,58 @@ export class SimulationEngine {
     return false;
   }
 
+  private hasPinnacleBuilding(): boolean {
+    return this.grid
+      .getAllTiles()
+      .some((t) => t.prop === 'blast_furnace' || t.prop === 'watermill');
+  }
+
+  private hasCovenantHall(): boolean {
+    return this.grid.getAllTiles().some((t) => t.prop === 'covenant_hall');
+  }
+
+  private checkCovenantMilestone(): void {
+    if (this.covenantCompleted) return;
+    if (this.villageTier < 5) return;
+    if (!this.hasCovenantHall()) return;
+    const alliedCount = this.tribeSystem.tribes.filter((t) => t.reputation >= 60).length;
+    if (alliedCount >= 2) {
+      this.covenantCompleted = true;
+      this.emitSound('tier_up');
+      this.notify();
+    }
+  }
+
   public upgradeVillageTier(): boolean {
     const status = this.progressionSystem.evaluateTierStatus(
       this.villageTier,
       this.roomSystem.getRooms(),
       this.world.entities,
       this.stockpile,
-      this.computeHappiness()
+      this.computeHappiness(),
+      this.hasPinnacleBuilding()
     );
     if (!status.canUpgrade || status.nextTier === null) return false;
     this.stockpile.coins -= status.upgradeCostCoins;
     this.villageTier = status.nextTier;
     this.emitSound('tier_up');
+    this.checkCovenantMilestone();
     this.notify();
     return true;
   }
 
   public executeTrade(offerId: string): boolean {
     if (this.merchantSystem.phase !== 'PARKED') return false;
-    const offers = this.merchantSystem.getOffers();
+    const offers = this.merchantSystem.getOffers(this.tribeSystem, this.marketSaturation);
     const offer = offers.find((o) => o.id === offerId);
     if (!offer) return false;
     if (this.stockpile[offer.giveResource] < offer.giveAmount) return false;
 
     this.stockpile[offer.giveResource] -= offer.giveAmount;
+    if (offer.receiveResource === 'coins' && !offer.specialAction) {
+      this.marketSaturation[offer.giveResource] =
+        (this.marketSaturation[offer.giveResource] ?? 0) + offer.giveAmount;
+    }
     if (offer.specialAction === 'TRAIN_ALL_SKILLS') {
       for (const v of this.world.entities) {
         const key = JOB_KEYS[(this.tickCount + v.name.length) % JOB_KEYS.length];
@@ -293,6 +371,65 @@ export class SimulationEngine {
     this.emitSound('coin');
     this.notify();
     return true;
+  }
+
+  public setAutoMaintain(enabled: boolean): void {
+    this.autoMaintainEnabled = enabled;
+    this.notify();
+  }
+
+  public setCameraFocus(tileX: number, tileY: number): void {
+    this.cameraFocusX = tileX;
+    this.cameraFocusY = tileY;
+  }
+
+  public setGuildPriority(guildId: GuildId, category: JobCategory, enabled: boolean): void {
+    this.guildSystem.setGuildPriority(guildId, category, enabled, this.world.entities);
+    this.notify();
+  }
+
+  public setVillagerGuild(villagerId: string, guildId: GuildId): void {
+    for (const v of this.world.entities) {
+      if (v.id === villagerId) {
+        this.guildSystem.assignVillagerGuild(v, guildId);
+        this.notify();
+        break;
+      }
+    }
+  }
+
+  public setVillagerOutpost(villagerId: string, outpostId: string | null): void {
+    for (const v of this.world.entities) {
+      if (v.id === villagerId) {
+        v.assignedOutpostId = outpostId;
+        this.notify();
+        break;
+      }
+    }
+  }
+
+  public sendTribeTribute(tribeId: TribeId): boolean {
+    const ok = this.tribeSystem.sendTribute(
+      tribeId,
+      this.stockpile,
+      this.dayCount,
+      this.hasCovenantHall()
+    );
+    if (ok) {
+      this.emitSound('coin');
+      this.checkCovenantMilestone();
+      this.notify();
+    }
+    return ok;
+  }
+
+  public executeTribeTrade(tribeId: TribeId, offerId: string): boolean {
+    const ok = this.tribeSystem.executeTribeTrade(tribeId, offerId, this.stockpile);
+    if (ok) {
+      this.emitSound('coin');
+      this.notify();
+    }
+    return ok;
   }
 
   public resolveVillageEvent(accept: boolean): void {
@@ -327,13 +464,21 @@ export class SimulationEngine {
     if (cost.wood && this.stockpile.wood < cost.wood) return false;
     if (cost.ore && this.stockpile.ore < cost.ore) return false;
     if (cost.ironIngot && this.stockpile.ironIngot < cost.ironIngot) return false;
+    if (cost.ancientEmber && this.stockpile.ancientEmber < cost.ancientEmber) return false;
+    if (cost.ancientBlueprint && this.stockpile.ancientBlueprint < cost.ancientBlueprint) return false;
     return true;
   }
 
   public canApplyToolAtTile(mode: ToolMode, tileX: number, tileY: number): boolean {
+    if (mode === 'explore') {
+      const tile = this.grid.getTile(tileX, tileY);
+      if (!tile) return false;
+      return this.fogSystem.isWithinExploreRange(tileX, tileY, 80);
+    }
     if (!this.fogSystem.isExplored(tileX, tileY)) return false;
     const tile = this.grid.getTile(tileX, tileY);
     if (!tile) return false;
+    if (tile.tribeOwnerId) return false;
     if (!this.canAffordTool(mode)) return false;
 
     switch (mode) {
@@ -384,6 +529,32 @@ export class SimulationEngine {
           tile.prop === 'none' &&
           tile.resource === 'none'
         );
+      case 'build_outpost':
+        return (
+          tile.terrain !== 'water' &&
+          tile.structure !== 'wall_wood' &&
+          tile.structure !== 'door_wood' &&
+          tile.prop === 'none' &&
+          tile.resource === 'none' &&
+          this.outpostSystem.canPlaceOutpost(tileX, tileY)
+        );
+      case 'build_blast_furnace':
+      case 'build_covenant_hall':
+        return (
+          tile.terrain !== 'water' &&
+          tile.structure !== 'wall_wood' &&
+          tile.structure !== 'door_wood' &&
+          tile.prop === 'none' &&
+          tile.resource === 'none'
+        );
+      case 'build_watermill':
+        return (
+          tile.terrain !== 'water' &&
+          tile.structure === 'none' &&
+          tile.prop === 'none' &&
+          tile.resource === 'none' &&
+          this.isNearWater(tileX, tileY, 1)
+        );
       case 'deconstruct':
         return tile.structure === 'wall_wood' || tile.structure === 'door_wood' || tile.prop !== 'none';
       case 'remove_floor':
@@ -426,6 +597,9 @@ export class SimulationEngine {
     switch (mode) {
       case 'gather':
         return this.queueGatherAtTile(tileX, tileY);
+      case 'explore':
+        enqueued = this.taskManager.enqueueTask('EXPLORE', tileX, tileY);
+        break;
       case 'farm_plot':
         enqueued = this.taskManager.enqueueTask('plant_wheat', tileX, tileY);
         break;
@@ -471,6 +645,18 @@ export class SimulationEngine {
       case 'build_watchtower':
         enqueued = this.taskManager.enqueueTask('build_watchtower', tileX, tileY);
         break;
+      case 'build_outpost':
+        enqueued = this.taskManager.enqueueTask('build_outpost', tileX, tileY);
+        break;
+      case 'build_blast_furnace':
+        enqueued = this.taskManager.enqueueTask('build_blast_furnace', tileX, tileY);
+        break;
+      case 'build_watermill':
+        enqueued = this.taskManager.enqueueTask('build_watermill', tileX, tileY);
+        break;
+      case 'build_covenant_hall':
+        enqueued = this.taskManager.enqueueTask('build_covenant_hall', tileX, tileY);
+        break;
       case 'deconstruct':
         enqueued = this.taskManager.enqueueTask('deconstruct', tileX, tileY);
         break;
@@ -484,6 +670,8 @@ export class SimulationEngine {
       if (cost?.wood) this.stockpile.wood -= cost.wood;
       if (cost?.ore) this.stockpile.ore -= cost.ore;
       if (cost?.ironIngot) this.stockpile.ironIngot -= cost.ironIngot;
+      if (cost?.ancientEmber) this.stockpile.ancientEmber -= cost.ancientEmber;
+      if (cost?.ancientBlueprint) this.stockpile.ancientBlueprint -= cost.ancientBlueprint;
       this.notify();
       return true;
     }
@@ -498,7 +686,7 @@ export class SimulationEngine {
     let enqueued: TaskItem | null = null;
     if (tile.resource === 'tree_large' || tile.resource === 'tree_small') {
       enqueued = this.taskManager.enqueueTask('chop_tree', tileX, tileY);
-    } else if (tile.resource === 'ore_deposit') {
+    } else if (tile.resource === 'ore_deposit' || tile.resource === 'cinder_deposit') {
       enqueued = this.taskManager.enqueueTask('mine_ore', tileX, tileY);
     } else if (tile.resource === 'wheat') {
       enqueued = this.taskManager.enqueueTask('harvest_wheat', tileX, tileY);
@@ -547,7 +735,7 @@ export class SimulationEngine {
     this.weatherSystem.currentWeather = weather;
     this.weatherSystem.pendingExtreme = null;
     this.weatherSystem.warningActive = null;
-    this.weatherSystem.weatherTicksRemaining = weather === 'CLEAR' ? 0 : 600;
+    this.weatherSystem.weatherTicksRemaining = weather === 'CLEAR' ? 0 : TICKS_PER_DAY;
     this.notify();
   }
 
@@ -559,6 +747,11 @@ export class SimulationEngine {
 
   public dismissRuinNotification(): void {
     this.ruinNotification = null;
+    this.notify();
+  }
+
+  public dismissHudNotice(): void {
+    this.hudNotice = null;
     this.notify();
   }
 
@@ -603,6 +796,13 @@ export class SimulationEngine {
         this.dayCount += 1;
         this.seasonSystem.advanceDay();
         this.weatherSystem.onNewDay(this.seasonSystem.totalDays, this.seasonSystem.season);
+        this.tribeSystem.advanceDay(this.dayCount, this.grid.chunkSystem.worldSeed);
+        for (const k of Object.keys(this.marketSaturation)) {
+          const next = Math.max(0, (this.marketSaturation[k] ?? 0) - 6);
+          if (next === 0) delete this.marketSaturation[k];
+          else this.marketSaturation[k] = next;
+        }
+        this.runDailyForestRegeneration();
         const evtOutcome = this.eventSystem.onNewDay(
           this.seasonSystem.totalDays,
           this.seasonSystem.season,
@@ -638,7 +838,11 @@ export class SimulationEngine {
       }
     }
 
-    this.weatherSystem.tick(deltaTick, this.seasonSystem.season);
+    const endedWeather = this.weatherSystem.tick(deltaTick, this.seasonSystem.season);
+    if (endedWeather === 'BLIZZARD' || endedWeather === 'HEAVY_STORM') {
+      this.tryRevealPostStormCinder();
+    }
+    this.tickWinterFuel(deltaTick);
 
     if (this.merchantSystem.phase === 'PARKED') {
       this.merchantTicksLeft -= deltaTick;
@@ -650,51 +854,302 @@ export class SimulationEngine {
       this.merchantSystem.tickMovement(deltaTick);
     }
 
+    const severeStorm =
+      this.weatherSystem.currentWeather === 'BLIZZARD' ||
+      this.weatherSystem.currentWeather === 'HEAVY_STORM';
+    const isDusk = !this.isNightTime() && this.timeOfDay >= 0.55;
+    if (
+      this.tribeSystem.tickTribeVillagers(
+        this.grid,
+        deltaTick,
+        this.isNightTime(),
+        severeStorm,
+        isDusk,
+        this.cameraFocusX,
+        this.cameraFocusY,
+        this.tickCount
+      )
+    ) {
+      this.gridRevision++;
+    }
+    const courierTarget =
+      this.merchantSystem.phase === 'PARKED'
+        ? { x: MERCHANT_PARKING_TILE.x + 0.5, y: MERCHANT_PARKING_TILE.y + 0.5 }
+        : { x: 30.5, y: 34.5 };
+    const courierRes = this.tribeSystem.tickCouriers(this.grid, deltaTick, courierTarget);
+    if (courierRes.visited) {
+      this.socialHappinessBonus = Math.min(25, this.socialHappinessBonus + 1);
+      this.stockpile.coins += 2;
+      this.emitSound('coin');
+    }
+    this.tribeSystem.tickRegionalCaravans(this.grid, deltaTick);
+
     for (const villager of this.world.entities) {
       this.updateVillagerNeeds(villager, deltaTick);
       this.updateVillagerAI(villager, deltaTick);
     }
+    if (this.tickCount % 30 === 0 && this.autoMaintainEnabled) {
+      this.runAutoMaintain();
+    }
     if (this.tickCount % 5 === 0) {
-      for (const villager of this.world.entities) {
+      const severeStorm =
+      this.weatherSystem.currentWeather === 'BLIZZARD' ||
+      this.weatherSystem.currentWeather === 'HEAVY_STORM';
+    const isDusk = !this.isNightTime() && this.timeOfDay >= 0.55;
+    if (
+      this.tribeSystem.tickTribeVillagers(
+        this.grid,
+        deltaTick,
+        this.isNightTime(),
+        severeStorm,
+        isDusk,
+        this.cameraFocusX,
+        this.cameraFocusY,
+        this.tickCount
+      )
+    ) {
+      this.gridRevision++;
+    }
+    const courierTarget =
+      this.merchantSystem.phase === 'PARKED'
+        ? { x: MERCHANT_PARKING_TILE.x + 0.5, y: MERCHANT_PARKING_TILE.y + 0.5 }
+        : { x: 30.5, y: 34.5 };
+    const courierRes = this.tribeSystem.tickCouriers(this.grid, deltaTick, courierTarget);
+    if (courierRes.visited) {
+      this.socialHappinessBonus = Math.min(25, this.socialHappinessBonus + 1);
+      this.stockpile.coins += 2;
+      this.emitSound('coin');
+    }
+    this.tribeSystem.tickRegionalCaravans(this.grid, deltaTick);
+
+    for (const villager of this.world.entities) {
         this.fogSystem.revealRadius(villager.position.x, villager.position.y, 6);
+      }
+      const discovered = this.tribeSystem.checkDiscoveries(this.fogSystem);
+      if (discovered.length > 0) {
+        this.hudNotice = {
+          id: this.nextHudNoticeId++,
+          kind: 'tribe_discovered',
+          label: discovered[0].name,
+        };
+        this.emitSound('tier_up');
       }
     }
     this.updateSocialInteractions();
   }
 
+  private runDailyForestRegeneration(): void {
+    const s = this.seasonSystem.season;
+    if (s !== 'SPRING' && s !== 'SUMMER') return;
+    const tiles = this.grid.getAllTiles();
+    if (tiles.length === 0) return;
+
+    let changed = false;
+    const dirs = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    const samples = Math.min(40, tiles.length);
+    for (let i = 0; i < samples; i++) {
+      const idx = Math.abs((this.tickCount * 37 + i * 97 + this.dayCount * 13) % tiles.length);
+      const t = tiles[idx];
+      if (!t || t.tribeOwnerId) continue;
+      if (t.resource === 'tree_large') {
+        if ((idx + this.dayCount) % 25 === 0) {
+          const [dx, dy] = dirs[(idx + i) % 4];
+          const adj = this.grid.getTile(t.x + dx, t.y + dy);
+          if (
+            adj &&
+            !adj.tribeOwnerId &&
+            adj.terrain === 'grass' &&
+            adj.structure === 'none' &&
+            adj.prop === 'none' &&
+            adj.resource === 'none'
+          ) {
+            this.grid.setResource(adj.x, adj.y, 'tree_small');
+            changed = true;
+          }
+        }
+      } else if (t.resource === 'tree_small' && (idx + this.dayCount) % 30 === 0) {
+        this.grid.setResource(t.x, t.y, 'tree_large');
+        changed = true;
+      }
+    }
+    if (changed) this.gridRevision++;
+  }
+
+  private runAutoMaintain(): void {
+    const allTasks = this.taskManager.getAllTasks();
+    const isWinter = this.seasonSystem.isCropDormant();
+
+    // 1. Self-farming (max 4 auto farm tasks queued at once)
+    if (!isWinter) {
+      let farmQueued = allTasks.filter(
+        (t) => t.type === 'plant_wheat' || t.type === 'harvest_wheat'
+      ).length;
+      if (farmQueued < 4) {
+        for (const tile of this.grid.getAllTiles()) {
+          if (farmQueued >= 4) break;
+          if (tile.tribeOwnerId || tile.structure !== 'farmland') continue;
+          if (tile.resource === 'none') {
+            if (this.taskManager.enqueueTask('plant_wheat', tile.x, tile.y)) farmQueued++;
+          } else if (tile.resource === 'wheat') {
+            if (this.taskManager.enqueueTask('harvest_wheat', tile.x, tile.y)) farmQueued++;
+          }
+        }
+      }
+    }
+
+    // 2. Self-cooking bread if reserve below safe threshold
+    if (
+      this.stockpile.wheat >= 2 &&
+      this.stockpile.bread < this.world.entities.length * 3 &&
+      !allTasks.some((t) => t.type === 'cook_bread')
+    ) {
+      this.queueCookBread();
+    }
+
+    // 3. Autumn/Winter firewood prep (outside Suku Rimba's 14-tile radius)
+    const needsWinterWood =
+      ((this.seasonSystem.season === 'AUTUMN' && this.seasonSystem.dayOfSeason >= 9) ||
+        isWinter) &&
+      this.stockpile.wood < 20;
+    if (needsWinterWood) {
+      const chopCount = allTasks.filter((t) => t.type === 'chop_tree').length;
+      if (chopCount < 2) {
+        const rimba = this.tribeSystem.getTribe('rimba');
+        let bestTree: { x: number; y: number; d: number } | null = null;
+        for (const tile of this.grid.getAllTiles()) {
+          if (tile.tribeOwnerId) continue;
+          if (tile.resource !== 'tree_large' && tile.resource !== 'tree_small') continue;
+          if (!this.fogSystem.isExplored(tile.x, tile.y)) continue;
+          if (rimba && Math.hypot(tile.x - rimba.homeTile.x, tile.y - rimba.homeTile.y) <= 14) {
+            continue;
+          }
+          const d = Math.hypot(tile.x - 30, tile.y - 30);
+          if (!bestTree || d < bestTree.d) {
+            bestTree = { x: tile.x, y: tile.y, d };
+          }
+        }
+        if (bestTree) {
+          this.taskManager.enqueueTask('chop_tree', bestTree.x, bestTree.y);
+        }
+      }
+    }
+  }
+
+  private tryRevealPostStormCinder(): void {
+    const roll = ((this.tickCount * 1103515245 + this.dayCount * 12345) >>> 16) % 100;
+    if (roll >= 45) return;
+
+    const candidates = this.grid.getAllTiles().filter((t) => {
+      if (t.terrain !== 'stone' || t.resource !== 'none' || t.prop !== 'none' || t.structure !== 'none') {
+        return false;
+      }
+      const z = getWorldZone(t.x, t.y);
+      return z === 2 || z === 3;
+    });
+    if (candidates.length === 0) return;
+
+    const pick = candidates[this.tickCount % candidates.length];
+    this.grid.setResource(pick.x, pick.y, 'cinder_deposit');
+    this.gridRevision++;
+    this.hudNotice = { id: this.nextHudNoticeId++, kind: 'storm_cinder' };
+    this.notify();
+  }
+
+  private tickWinterFuel(deltaTick: number): void {
+    if (this.seasonSystem.season !== 'WINTER') {
+      this.furnacesLit = true;
+      return;
+    }
+    let hasFurnace = false;
+    for (const t of this.grid.getAllTiles()) {
+      if (t.prop === 'oven' || t.prop === 'smelter' || t.prop === 'blast_furnace') {
+        hasFurnace = true;
+        break;
+      }
+    }
+    if (!hasFurnace) {
+      this.furnacesLit = true;
+      return;
+    }
+    if (this.winterFuelTicks > 0) {
+      this.winterFuelTicks = Math.max(0, this.winterFuelTicks - deltaTick);
+      this.furnacesLit = true;
+      return;
+    }
+    if (this.stockpile.ancientEmber > 0) {
+      this.stockpile.ancientEmber -= 1;
+      this.winterFuelTicks = 2000;
+      this.furnacesLit = true;
+    } else if (this.stockpile.wood > 0) {
+      this.stockpile.wood -= 1;
+      this.winterFuelTicks = 400;
+      this.furnacesLit = true;
+    } else {
+      this.furnacesLit = false;
+    }
+  }
+
   private updateVillagerNeeds(v: VillagerEntity, deltaTick: number): void {
+    if (v.carryTicks && v.carryTicks > 0) {
+      v.carryTicks -= deltaTick;
+      if (v.carryTicks <= 0) {
+        v.carryTicks = 0;
+        v.carryingItem = null;
+      }
+    }
+    if (v.idleCooldownTicks && v.idleCooldownTicks > 0) {
+      v.idleCooldownTicks = Math.max(0, v.idleCooldownTicks - deltaTick);
+    }
     const hungerMult = v.trait === 'FRUGAL' ? 0.75 : 1.0;
-    v.hunger = Math.max(0, v.hunger - 0.04 * hungerMult * deltaTick);
+    v.hunger = Math.max(0, v.hunger - 0.01 * hungerMult * deltaTick);
     const vx = Math.floor(v.position.x);
     const vy = Math.floor(v.position.y);
     const inRoom = this.roomSystem.getRoomAtTile(vx, vy, this.grid.width);
     const nearHeat = this.isNearHeatSource(v.position.x, v.position.y);
 
-    const coldMult = v.trait === 'COLD_RESISTANT' ? 0.5 : 1.0;
+    const zoneMult = getWorldZone(v.position.x, v.position.y) === 3 ? 1.25 : 1.0;
+    const coldMult = (v.trait === 'COLD_RESISTANT' ? 0.5 : 1.0) * zoneMult;
     if (nearHeat) {
-      v.warmth = Math.min(100, v.warmth + 0.9 * deltaTick);
+      v.warmth = Math.min(100, v.warmth + 0.45 * deltaTick);
     } else if (inRoom !== null) {
-      v.warmth = Math.min(100, v.warmth + 0.4 * deltaTick);
+      v.warmth = Math.min(100, v.warmth + 0.2 * deltaTick);
     } else if (this.weatherSystem.currentWeather === 'BLIZZARD') {
-      v.warmth = Math.max(0, v.warmth - 0.55 * coldMult * deltaTick);
+      v.warmth = Math.max(0, v.warmth - 0.2 * coldMult * deltaTick);
     } else if (this.seasonSystem.season === 'WINTER') {
-      v.warmth = Math.max(0, v.warmth - 0.28 * coldMult * deltaTick);
+      v.warmth = Math.max(0, v.warmth - 0.1 * coldMult * deltaTick);
     } else {
-      v.warmth = Math.min(100, v.warmth + 0.3 * deltaTick);
+      v.warmth = Math.min(100, v.warmth + 0.15 * deltaTick);
     }
 
-    const coldPenalty = this.seasonSystem.season === 'WINTER' && !inRoom && !nearHeat ? 0.04 * coldMult : 0;
+    const coldPenalty = this.seasonSystem.season === 'WINTER' && !inRoom && !nearHeat ? 0.012 * coldMult : 0;
     const energyMult = v.trait === 'HARDWORKER' ? 1.1 : 1.0;
     if (v.taskState === 'SLEEPING') {
       const sleepBonus = inRoom?.type === 'BEDROOM' ? 1.3 : 1.0;
-      v.energy = Math.min(100, v.energy + 0.65 * sleepBonus * deltaTick);
+      v.energy = Math.min(100, v.energy + 0.25 * sleepBonus * deltaTick);
     } else {
-      v.energy = Math.max(0, v.energy - (0.05 * energyMult + coldPenalty) * deltaTick);
+      v.energy = Math.max(0, v.energy - (0.013 * energyMult + coldPenalty) * deltaTick);
     }
 
     if (!v.hasIronTool && this.stockpile.ironTool > 0) {
       this.stockpile.ironTool -= 1;
       v.hasIronTool = true;
+      v.toolDurability = 150;
+    } else if (v.hasIronTool && v.toolDurability <= (this.autoMaintainEnabled ? 20 : 0)) {
+      const hasAnvil = this.grid.getAllTiles().some((t) => t.prop === 'anvil');
+      const freeRepair = this.tribeSystem.isAllied('penempa');
+      if (hasAnvil && (freeRepair || this.stockpile.ironIngot >= 1)) {
+        if (!freeRepair) this.stockpile.ironIngot -= 1;
+        v.toolDurability = 150;
+        this.emitSound('build');
+      } else if (this.stockpile.ironTool > 0) {
+        this.stockpile.ironTool -= 1;
+        v.toolDurability = 150;
+      }
     }
 
     if (v.hunger <= 35) {
@@ -709,22 +1164,48 @@ export class SimulationEngine {
   }
 
   private isNearHeatSource(vx: number, vy: number): boolean {
+    if (this.outpostSystem.isNearOutpost(vx, vy, 4)) {
+      return true;
+    }
     for (const t of this.grid.getAllTiles()) {
-      if ((t.prop === 'oven' || t.prop === 'torch') && Math.hypot(t.x + 0.5 - vx, t.y + 0.5 - vy) <= 3.5) {
+      const isLitOven = t.prop === 'oven' && this.furnacesLit;
+      if ((isLitOven || t.prop === 'torch') && Math.hypot(t.x + 0.5 - vx, t.y + 0.5 - vy) <= 3.5) {
+        return true;
+      }
+      if (
+        this.seasonSystem.season === 'WINTER' &&
+        t.prop === 'blast_furnace' &&
+        this.furnacesLit &&
+        Math.hypot(t.x + 0.5 - vx, t.y + 0.5 - vy) <= 8
+      ) {
         return true;
       }
     }
     return false;
   }
 
-  private findWarmingTarget(): { x: number; y: number } | null {
-    for (const t of this.grid.getAllTiles()) {
-      if (t.prop === 'oven') return { x: t.x + 0.5, y: t.y + 0.5 };
+  private findWarmingTarget(fromX: number, fromY: number): { x: number; y: number } | null {
+    let best: { x: number; y: number } | null = null;
+    let bestDist = Infinity;
+
+    for (const o of this.outpostSystem.outposts) {
+      const d = Math.hypot(o.x + 0.5 - fromX, o.y + 0.5 - fromY);
+      if (d < bestDist) {
+        bestDist = d;
+        best = { x: o.x + 0.5, y: o.y + 0.5 };
+      }
     }
+
     for (const t of this.grid.getAllTiles()) {
-      if (t.prop === 'torch') return { x: t.x + 0.5, y: t.y + 0.5 };
+      const isHeat = (t.prop === 'oven' && this.furnacesLit) || t.prop === 'torch';
+      if (!isHeat) continue;
+      const d = Math.hypot(t.x + 0.5 - fromX, t.y + 0.5 - fromY);
+      if (d < bestDist) {
+        bestDist = d;
+        best = { x: t.x + 0.5, y: t.y + 0.5 };
+      }
     }
-    return null;
+    return best;
   }
 
   private findFreeBed(villagerId: string, fromX: number, fromY: number): { x: number; y: number } | null {
@@ -748,6 +1229,7 @@ export class SimulationEngine {
     for (const tile of this.grid.getAllTiles()) {
       if (
         tile.prop === 'bed' &&
+        !tile.tribeOwnerId &&
         (tile.bedOwnerId === null || tile.bedOwnerId === undefined) &&
         !reserved.has(`${tile.x},${tile.y}`)
       ) {
@@ -793,9 +1275,10 @@ export class SimulationEngine {
     if (this.world.entities.length >= maxV) return;
     let beds = 0;
     for (const tile of this.grid.getAllTiles()) {
-      if (tile.prop === 'bed') beds++;
+      if (tile.prop === 'bed' && !tile.tribeOwnerId) beds++;
     }
-    if (beds > this.world.entities.length && this.computeHappiness() >= 70 && this.stockpile.bread >= 2) {
+    const needsHappy = this.world.entities.length >= 5 ? this.computeHappiness() >= 70 : true;
+    if (beds > this.world.entities.length && needsHappy && this.stockpile.bread >= 2) {
       this.spawnRecruitVillager();
     }
   }
@@ -815,7 +1298,10 @@ export class SimulationEngine {
       energy: 95,
       warmth: 95,
       hasIronTool: false,
+      toolDurability: 0,
       trait,
+      guildId: 'general',
+      assignedOutpostId: null,
       chattingUntilTick: 0,
       socialCooldownUntilTick: 0,
       taskState: 'IDLE',
@@ -860,8 +1346,29 @@ export class SimulationEngine {
       return;
     }
 
-    if (v.warmth < 30 && v.taskState !== 'SLEEPING' && !v.warmTarget && !v.isWaitingPath) {
-      const target = this.findWarmingTarget();
+    const currentTask = v.currentTaskId ? this.taskManager.getTask(v.currentTaskId) : null;
+    if (currentTask?.type === 'EXPLORE' && (v.warmth < 25 || v.energy < 15)) {
+      this.taskManager.releaseTask(currentTask.id);
+      v.currentTaskId = null;
+      v.path = [];
+      v.hasIntermediatePath = false;
+      v.taskState = 'IDLE';
+    }
+
+    const severeStorm =
+      this.weatherSystem.currentWeather === 'BLIZZARD' ||
+      this.weatherSystem.currentWeather === 'HEAVY_STORM';
+    const inRoomNow =
+      this.roomSystem.getRoomAtTile(Math.floor(v.position.x), Math.floor(v.position.y), this.grid.width) !==
+      null;
+    const nearHeatNow = this.isNearHeatSource(v.position.x, v.position.y);
+
+    if (
+      (v.warmth < 25 || (severeStorm && !inRoomNow && !nearHeatNow)) &&
+      !v.warmTarget &&
+      !v.isWaitingPath
+    ) {
+      const target = this.findWarmingTarget(v.position.x, v.position.y);
       if (target) {
         if (v.currentTaskId) {
           this.taskManager.releaseTask(v.currentTaskId);
@@ -876,8 +1383,9 @@ export class SimulationEngine {
           v.position.y,
           target.x,
           target.y,
-          (path) => {
+          (path, isIntermediate) => {
             v.isWaitingPath = false;
+            v.hasIntermediatePath = isIntermediate;
             v.path = path;
             v.taskState = path.length > 0 ? 'MOVING' : 'WARMING';
           }
@@ -910,8 +1418,9 @@ export class SimulationEngine {
             v.position.y,
             bed.x,
             bed.y,
-            (path) => {
+            (path, isIntermediate) => {
               v.isWaitingPath = false;
+              v.hasIntermediatePath = isIntermediate;
               v.path = path;
               if (path.length > 0) {
                 v.taskState = 'MOVING';
@@ -924,14 +1433,62 @@ export class SimulationEngine {
         }
       }
 
+      const outpost = this.outpostSystem.getOutpost(v.assignedOutpostId);
       const task = this.taskManager.claimNearestTask(
         v.id,
         v.priorities,
         v.position.x,
-        v.position.y
+        v.position.y,
+        outpost ? { x: outpost.x + 0.5, y: outpost.y + 0.5, radius: 24 } : null,
+        {
+          skills: v.skills,
+          isLowFood: this.stockpile.bread < this.world.entities.length * 2,
+          isPreWinter:
+            this.seasonSystem.season === 'AUTUMN' && this.seasonSystem.dayOfSeason >= 9,
+          isLowIron: this.stockpile.ironIngot < 2,
+          isSevereStorm: severeStorm,
+        }
       );
-      if (!task) return;
+      if (!task) {
+        if ((v.idleCooldownTicks ?? 0) > 0) return;
+        const spot = this.pickIdleActivityTarget(v);
+        if (!spot) {
+          v.idleActivity = 'NONE';
+          return;
+        }
+        v.idleActivity = spot.activity;
+        v.isWaitingPath = true;
+        this.pathfindingClient.requestPath(
+          this.grid,
+          this.gridRevision,
+          v.position.x,
+          v.position.y,
+          spot.x,
+          spot.y,
+          (path) => {
+            v.isWaitingPath = false;
+            if (path.length > 0) {
+              v.path = path;
+              v.taskState = 'MOVING';
+            } else {
+              v.idleActivity = 'NONE';
+              v.idleCooldownTicks = 40;
+            }
+          }
+        );
+        return;
+      }
 
+      v.idleActivity = 'NONE';
+      // Pre-trip check: eat 1 bread before long expedition (> 30 tiles) if hungry
+      if (
+        Math.hypot(task.targetX + 0.5 - v.position.x, task.targetY + 0.5 - v.position.y) > 30 &&
+        v.hunger < 65 &&
+        this.stockpile.bread > 0
+      ) {
+        this.stockpile.bread -= 1;
+        v.hunger = Math.min(100, v.hunger + 45);
+      }
       v.currentTaskId = task.id;
       v.isWaitingPath = true;
       this.pathfindingClient.requestPath(
@@ -941,15 +1498,30 @@ export class SimulationEngine {
         v.position.y,
         task.targetX,
         task.targetY,
-        (path) => {
+        (path, isIntermediate) => {
           v.isWaitingPath = false;
           const dist = Math.hypot(task.targetX + 0.5 - v.position.x, task.targetY + 0.5 - v.position.y);
-          if (path.length === 0 && dist > 1.3) {
-            this.taskManager.releaseTask(task.id);
+          const arrivalRadius = task.type === 'EXPLORE' ? 2.2 : 1.3;
+          if (path.length === 0 && dist > arrivalRadius) {
+            const fails = (this.taskPathFailCounts.get(task.id) ?? 0) + 1;
+            this.taskPathFailCounts.set(task.id, fails);
+            v.consecutivePathFails = (v.consecutivePathFails ?? 0) + 1;
+            v.hasIntermediatePath = false;
+            if (fails >= 2) {
+              this.taskPathFailCounts.delete(task.id);
+              this.taskManager.removeTask(task.id);
+              this.hudNotice = { id: this.nextHudNoticeId++, kind: 'unreachable' };
+              this.notify();
+            } else {
+              this.taskManager.releaseTask(task.id);
+            }
             v.currentTaskId = null;
             v.taskState = 'IDLE';
             return;
           }
+          this.taskPathFailCounts.delete(task.id);
+          v.consecutivePathFails = 0;
+          v.hasIntermediatePath = isIntermediate;
           v.path = path;
           v.taskState = path.length > 0 ? 'MOVING' : 'WORKING';
         }
@@ -958,11 +1530,91 @@ export class SimulationEngine {
     }
 
     if (v.taskState === 'MOVING') {
+      if (v.isWaitingPath) {
+        return;
+      }
+
+      if (currentTask?.type === 'EXPLORE') {
+        const expDist = Math.hypot(
+          currentTask.targetX + 0.5 - v.position.x,
+          currentTask.targetY + 0.5 - v.position.y
+        );
+        if (expDist <= 2.0) {
+          v.path = [];
+          v.hasIntermediatePath = false;
+          v.taskState = 'WORKING';
+          return;
+        }
+      }
+
       if (v.path.length === 0) {
+        if (v.hasIntermediatePath) {
+          v.hasIntermediatePath = false;
+          const segGoal = v.sleepTarget
+            ? v.sleepTarget
+            : v.warmTarget
+              ? v.warmTarget
+              : currentTask
+                ? { x: currentTask.targetX, y: currentTask.targetY }
+                : null;
+          if (segGoal) {
+            v.isWaitingPath = true;
+            this.pathfindingClient.requestPath(
+              this.grid,
+              this.gridRevision,
+              v.position.x,
+              v.position.y,
+              segGoal.x,
+              segGoal.y,
+              (path, isIntermediate) => {
+                v.isWaitingPath = false;
+                const dist = Math.hypot(
+                  segGoal.x + 0.5 - v.position.x,
+                  segGoal.y + 0.5 - v.position.y
+                );
+                const arrivalRadius = currentTask?.type === 'EXPLORE' ? 2.2 : 1.3;
+                if (path.length === 0 && dist > arrivalRadius && currentTask && !v.sleepTarget && !v.warmTarget) {
+                  const fails = (this.taskPathFailCounts.get(currentTask.id) ?? 0) + 1;
+                  this.taskPathFailCounts.set(currentTask.id, fails);
+                  if (fails >= 2) {
+                    this.taskPathFailCounts.delete(currentTask.id);
+                    this.taskManager.removeTask(currentTask.id);
+                    this.hudNotice = { id: this.nextHudNoticeId++, kind: 'unreachable' };
+                    this.notify();
+                  } else {
+                    this.taskManager.releaseTask(currentTask.id);
+                  }
+                  v.currentTaskId = null;
+                  v.taskState = 'IDLE';
+                  return;
+                }
+                v.hasIntermediatePath = isIntermediate;
+                v.path = path;
+                if (path.length === 0) {
+                  if (v.sleepTarget) {
+                    this.enterSleepingState(v);
+                  } else {
+                    v.taskState = v.warmTarget ? 'WARMING' : 'WORKING';
+                  }
+                }
+              }
+            );
+            return;
+          }
+        }
+
         if (v.sleepTarget) {
           this.enterSleepingState(v);
+        } else if (v.warmTarget) {
+          v.taskState = 'WARMING';
+        } else if (v.currentTaskId) {
+          v.taskState = 'WORKING';
         } else {
-          v.taskState = v.warmTarget ? 'WARMING' : 'WORKING';
+          if (v.idleActivity === 'WARM_GATHER') {
+            v.chattingUntilTick = this.tickCount + 35;
+          }
+          v.idleCooldownTicks = 45;
+          v.taskState = 'IDLE';
         }
         return;
       }
@@ -978,11 +1630,19 @@ export class SimulationEngine {
         v.position.x = next.x;
         v.position.y = next.y;
         v.path.shift();
-        if (v.path.length === 0) {
+        if (v.path.length === 0 && !v.hasIntermediatePath) {
           if (v.sleepTarget) {
             this.enterSleepingState(v);
+          } else if (v.warmTarget) {
+            v.taskState = 'WARMING';
+          } else if (v.currentTaskId) {
+            v.taskState = 'WORKING';
           } else {
-            v.taskState = v.warmTarget ? 'WARMING' : 'WORKING';
+            if (v.idleActivity === 'WARM_GATHER') {
+              v.chattingUntilTick = this.tickCount + 35;
+            }
+            v.idleCooldownTicks = 45;
+            v.taskState = 'IDLE';
           }
         }
       } else {
@@ -1009,11 +1669,31 @@ export class SimulationEngine {
       if (task.category === 'farm' && this.isNearWater(task.targetX, task.targetY, 2)) {
         workSpeed *= 1.25;
       }
-      if (v.hasIronTool) {
+      if (task.category === 'farm' && this.tribeSystem.isAllied('hilir')) {
+        workSpeed *= 1.15;
+      }
+      if (
+        task.category === 'farm' &&
+        this.seasonSystem.season !== 'WINTER' &&
+        this.isNearProp(task.targetX, task.targetY, 'watermill', 12)
+      ) {
+        workSpeed *= 1.5;
+      }
+      if (v.hasIronTool && v.toolDurability > 0) {
         workSpeed *= 1.35;
       }
       if (v.trait === 'HARDWORKER') {
         workSpeed *= 1.15;
+      }
+      for (const other of this.world.entities) {
+        if (
+          other.id !== v.id &&
+          other.guildId === v.guildId &&
+          Math.hypot(other.position.x - v.position.x, other.position.y - v.position.y) <= 4
+        ) {
+          workSpeed *= 1.1;
+          break;
+        }
       }
       if (task.type === 'cook_bread') {
         const room = this.roomSystem.getRoomAtTile(task.targetX, task.targetY, this.grid.width);
@@ -1021,15 +1701,74 @@ export class SimulationEngine {
       } else if (task.type === 'SMELT_IRON' || task.type === 'CRAFT_TOOL') {
         const room = this.roomSystem.getRoomAtTile(task.targetX, task.targetY, this.grid.width);
         if (room?.type === 'WORKSHOP') workSpeed *= 1.25;
+        if (
+          task.type === 'SMELT_IRON' &&
+          this.grid.getTile(task.targetX, task.targetY)?.prop === 'blast_furnace'
+        ) {
+          workSpeed *= 1.5;
+        }
       }
       task.progressTicks += deltaTick * workSpeed;
       if (task.progressTicks >= task.workTicksRequired) {
         this.completeTask(task);
+        const carryMap: Partial<Record<TaskItem['type'], CarryItemType>> = {
+          chop_tree: 'wood',
+          mine_ore: 'ore',
+          harvest_wheat: 'wheat',
+          cook_bread: 'bread',
+          gather_berry: 'bread',
+          SMELT_IRON: 'iron',
+        };
+        const carried = carryMap[task.type];
+        if (carried) {
+          v.carryingItem = carried;
+          v.carryTicks = 45;
+        }
+        if (v.hasIronTool && v.toolDurability > 0) {
+          v.toolDurability = Math.max(0, v.toolDurability - 1);
+        }
         v.skills[task.category] += 1;
         v.currentTaskId = null;
         v.taskState = 'IDLE';
       }
     }
+  }
+
+  private pickIdleActivityTarget(
+    v: VillagerEntity
+  ): { activity: IdleActivity; x: number; y: number } | null {
+    const roll = Math.abs(this.tickCount + v.name.length * 17 + Math.floor(v.position.x * 7)) % 10;
+    const isDusk = !this.isNightTime() && this.timeOfDay >= 0.55;
+
+    if (isDusk) {
+      const warm = this.findWarmingTarget(v.position.x, v.position.y);
+      if (warm) {
+        return { activity: 'WARM_GATHER', x: Math.floor(warm.x), y: Math.floor(warm.y) };
+      }
+    }
+
+    if (this.merchantSystem.phase === 'PARKED' && roll < 3) {
+      return {
+        activity: 'BROWSE_MERCHANT',
+        x: MERCHANT_PARKING_TILE.x - 1,
+        y: MERCHANT_PARKING_TILE.y + (roll % 2),
+      };
+    }
+
+    const candidates: { activity: IdleActivity; x: number; y: number }[] = [];
+    for (const t of this.grid.getAllTiles()) {
+      if (t.tribeOwnerId) continue;
+      if (Math.hypot(t.x - v.position.x, t.y - v.position.y) > 22) continue;
+      if (t.prop === 'crate') {
+        candidates.push({ activity: 'INSPECT_CRATE', x: t.x, y: t.y });
+      } else if (t.structure === 'road_stone') {
+        candidates.push({ activity: 'STROLL_ROAD', x: t.x, y: t.y });
+      } else if (t.prop === 'flower_pot' || t.structure === 'farmland') {
+        candidates.push({ activity: 'TEND_GARDEN', x: t.x, y: t.y });
+      }
+    }
+    if (candidates.length === 0) return null;
+    return candidates[(this.tickCount + v.name.length * 13) % candidates.length];
   }
 
   private completeTask(task: TaskItem): void {
@@ -1040,6 +1779,7 @@ export class SimulationEngine {
           const yieldWood = tile.resource === 'tree_large' ? 6 : 3;
           this.stockpile.wood += yieldWood;
           this.grid.setResource(task.targetX, task.targetY, 'none');
+          this.tribeSystem.onTreeChoppedNear(task.targetX, task.targetY);
           this.gridRevision++;
           this.emitSound('chop', task.targetX, task.targetY);
           break;
@@ -1053,33 +1793,86 @@ export class SimulationEngine {
           break;
         }
         case 'mine_ore':
-          this.stockpile.ore += 3;
+          if (tile.resource === 'cinder_deposit') {
+            this.stockpile.ancientEmber += 2;
+            this.grid.setResource(task.targetX, task.targetY, 'none');
+            this.gridRevision++;
+          } else {
+            this.stockpile.ore += 3;
+          }
           this.emitSound('mine', task.targetX, task.targetY);
           break;
         case 'gather_berry':
           this.stockpile.bread += 2;
           this.grid.setResource(task.targetX, task.targetY, 'berry_bush_empty');
-          this.berryRegrowList.push({ x: task.targetX, y: task.targetY, daysLeft: 3 });
+          this.berryRegrowList.push({
+            x: task.targetX,
+            y: task.targetY,
+            daysLeft: this.tribeSystem.isAllied('rimba') ? 1 : 3,
+          });
           this.gridRevision++;
           this.emitSound('chop', task.targetX, task.targetY);
           break;
-        case 'explore_ruin': {
-          this.grid.setResource(task.targetX, task.targetY, 'none');
-          const roll = Math.abs(task.targetX * 31 + task.targetY * 17 + this.tickCount) % 3;
-          let msg = '';
-          if (roll === 0) {
-            const coins = 20 + (this.tickCount % 16);
-            this.stockpile.coins += coins;
-            msg = `+${coins} Koin`;
-          } else if (roll === 1) {
-            const ingots = 2 + (this.tickCount % 2);
-            this.stockpile.ironIngot += ingots;
-            msg = `+${ingots} Besi`;
-          } else {
-            this.stockpile.ironTool += 1;
-            msg = '+1 Alat Besi';
+        case 'EXPLORE': {
+          const cx = task.targetX + 0.5;
+          const cy = task.targetY + 0.5;
+          const revealR = this.tribeSystem.isAllied('rimba') ? 12 : 10;
+          let newlyDiscoveredRuin = false;
+          for (let ry = task.targetY - revealR; ry <= task.targetY + revealR; ry++) {
+            for (let rx = task.targetX - revealR; rx <= task.targetX + revealR; rx++) {
+              if (Math.hypot(rx + 0.5 - cx, ry + 0.5 - cy) > revealR) continue;
+              if (!this.fogSystem.isExplored(rx, ry)) {
+                const t = this.grid.getTile(rx, ry);
+                if (t?.resource === 'ancient_ruin') {
+                  newlyDiscoveredRuin = true;
+                }
+              }
+            }
           }
-          this.ruinNotification = { id: this.nextRuinNotifId++, text: msg };
+          this.fogSystem.revealRadius(cx, cy, revealR);
+          const discovered = this.tribeSystem.checkDiscoveries(this.fogSystem);
+          if (discovered.length > 0) {
+            this.hudNotice = {
+              id: this.nextHudNoticeId++,
+              kind: 'tribe_discovered',
+              label: discovered[0].name,
+            };
+          } else if (newlyDiscoveredRuin) {
+            this.hudNotice = { id: this.nextHudNoticeId++, kind: 'ruin_discovered' };
+          }
+          this.emitSound('coin', task.targetX, task.targetY);
+          break;
+        }
+        case 'explore_ruin': {
+          this.ruinsExploredCount += 1;
+          this.grid.setResource(task.targetX, task.targetY, 'none');
+          const zone = getWorldZone(task.targetX, task.targetY);
+          const roll = Math.abs(task.targetX * 31 + task.targetY * 17 + this.tickCount) % 3;
+          const parts: string[] = [];
+          if (zone === 3) {
+            const embers = 2 + (this.tickCount % 2);
+            this.stockpile.ancientBlueprint += 1;
+            this.stockpile.ancientEmber += embers;
+            parts.push('+1 Cetak Biru', `+${embers} Bara Purba`);
+          } else {
+            if (roll === 0) {
+              const coins = 20 + (this.tickCount % 16);
+              this.stockpile.coins += coins;
+              parts.push(`+${coins} Koin`);
+            } else if (roll === 1) {
+              const ingots = 2 + (this.tickCount % 2);
+              this.stockpile.ironIngot += ingots;
+              parts.push(`+${ingots} Besi`);
+            } else {
+              this.stockpile.ironTool += 1;
+              parts.push('+1 Alat Besi');
+            }
+            if (zone === 2 && Math.abs(task.targetX * 13 + task.targetY * 7 + this.tickCount) % 10 < 4) {
+              this.stockpile.ancientBlueprint += 1;
+              parts.push('+1 Cetak Biru');
+            }
+          }
+          this.ruinNotification = { id: this.nextRuinNotifId++, text: parts.join(', ') };
           this.gridRevision++;
           this.emitSound('coin', task.targetX, task.targetY);
           break;
@@ -1169,11 +1962,55 @@ export class SimulationEngine {
         case 'build_watchtower':
           this.grid.setProp(task.targetX, task.targetY, 'watchtower');
           this.fogSystem.revealRadius(task.targetX + 0.5, task.targetY + 0.5, 18);
+          {
+            const discovered = this.tribeSystem.checkDiscoveries(this.fogSystem);
+            if (discovered.length > 0) {
+              this.hudNotice = {
+                id: this.nextHudNoticeId++,
+                kind: 'tribe_discovered',
+                label: discovered[0].name,
+              };
+            }
+          }
           this.gridRevision++;
           this.emitSound('build', task.targetX, task.targetY);
           break;
+        case 'build_outpost':
+          this.grid.setProp(task.targetX, task.targetY, 'outpost_banner');
+          this.outpostSystem.addOutpost(task.targetX, task.targetY);
+          this.fogSystem.revealRadius(task.targetX + 0.5, task.targetY + 0.5, 14);
+          {
+            const discovered = this.tribeSystem.checkDiscoveries(this.fogSystem);
+            if (discovered.length > 0) {
+              this.hudNotice = {
+                id: this.nextHudNoticeId++,
+                kind: 'tribe_discovered',
+                label: discovered[0].name,
+              };
+            }
+          }
+          this.gridRevision++;
+          this.emitSound('build', task.targetX, task.targetY);
+          break;
+        case 'build_blast_furnace':
+          this.grid.setProp(task.targetX, task.targetY, 'blast_furnace');
+          this.roomSystem.recompute(this.grid);
+          this.gridRevision++;
+          this.emitSound('build', task.targetX, task.targetY);
+          break;
+        case 'build_watermill':
+          this.grid.setProp(task.targetX, task.targetY, 'watermill');
+          this.gridRevision++;
+          this.emitSound('build', task.targetX, task.targetY);
+          break;
+        case 'build_covenant_hall':
+          this.grid.setProp(task.targetX, task.targetY, 'covenant_hall');
+          this.gridRevision++;
+          this.emitSound('tier_up', task.targetX, task.targetY);
+          this.checkCovenantMilestone();
+          break;
         case 'SMELT_IRON':
-          this.stockpile.ironIngot += 1;
+          this.stockpile.ironIngot += tile.prop === 'blast_furnace' ? 2 : 1;
           this.emitSound('cook', task.targetX, task.targetY);
           break;
         case 'CRAFT_TOOL':
@@ -1188,6 +2025,16 @@ export class SimulationEngine {
           break;
         case 'deconstruct':
           if (tile.prop !== 'none') {
+            if (tile.prop === 'outpost_banner') {
+              const removed = this.outpostSystem.removeOutpostAt(task.targetX, task.targetY);
+              if (removed) {
+                for (const v of this.world.entities) {
+                  if (v.assignedOutpostId === removed.id) {
+                    v.assignedOutpostId = null;
+                  }
+                }
+              }
+            }
             this.grid.setProp(task.targetX, task.targetY, 'none');
           } else if (tile.structure === 'wall_wood' || tile.structure === 'door_wood') {
             this.grid.setStructure(task.targetX, task.targetY, 'none');
@@ -1210,6 +2057,18 @@ export class SimulationEngine {
     this.taskManager.removeTask(task.id);
   }
 
+  private isNearProp(tx: number, ty: number, prop: 'watermill', radius: number): boolean {
+    const rSq = radius * radius;
+    for (const t of this.grid.getAllTiles()) {
+      if (t.prop === prop) {
+        const dx = t.x - tx;
+        const dy = t.y - ty;
+        if (dx * dx + dy * dy <= rSq) return true;
+      }
+    }
+    return false;
+  }
+
   private isNearWater(tileX: number, tileY: number, radius: number): boolean {
     for (let dy = -radius; dy <= radius; dy++) {
       for (let dx = -radius; dx <= radius; dx++) {
@@ -1229,7 +2088,8 @@ export class SimulationEngine {
     const villagerCount = Math.max(1, this.world.entities.length);
     const bedScore = Math.min(40, Math.round((beds / villagerCount) * 40));
     const foodScore = Math.min(35, this.stockpile.bread * 7 + this.stockpile.wheat * 2);
-    return Math.min(100, 25 + bedScore + foodScore + this.socialHappinessBonus);
+    const hallBonus = this.hasCovenantHall() ? 15 : 0;
+    return Math.min(100, 25 + bedScore + foodScore + this.socialHappinessBonus + hallBonus);
   }
 
   public exportState(): SerializedSimState {
@@ -1251,6 +2111,14 @@ export class SimulationEngine {
       socialHappinessBonus: this.socialHappinessBonus,
       weather: this.weatherSystem.currentWeather,
       cooldownDaysRemaining: this.weatherSystem.cooldownDaysRemaining,
+      winterFuelTicks: this.winterFuelTicks,
+      autoMaintainEnabled: this.autoMaintainEnabled,
+      marketSaturation: { ...this.marketSaturation },
+      covenantCompleted: this.covenantCompleted,
+      ruinsExploredCount: this.ruinsExploredCount,
+      ...this.tribeSystem.exportTribes(),
+      outposts: this.outpostSystem.exportOutposts(),
+      guildPriorities: this.guildSystem.exportPriorities(),
       stockpile: { ...this.stockpile },
       merchantTicksLeft: this.merchantTicksLeft,
       rotationIndex: this.merchantSystem.rotationIndex,
@@ -1293,6 +2161,11 @@ export class SimulationEngine {
     this.socialHappinessBonus = saved.socialHappinessBonus ?? 0;
     this.weatherSystem.currentWeather = saved.weather ?? 'CLEAR';
     this.weatherSystem.cooldownDaysRemaining = saved.cooldownDaysRemaining ?? 0;
+    this.winterFuelTicks = saved.winterFuelTicks ?? 0;
+    this.autoMaintainEnabled = saved.autoMaintainEnabled ?? true;
+    this.marketSaturation = saved.marketSaturation ? { ...saved.marketSaturation } : {};
+    this.covenantCompleted = saved.covenantCompleted ?? false;
+    this.ruinsExploredCount = saved.ruinsExploredCount ?? 0;
     Object.assign(this.stockpile, {
       wood: saved.stockpile.wood ?? 0,
       ore: saved.stockpile.ore ?? 0,
@@ -1301,10 +2174,23 @@ export class SimulationEngine {
       coins: saved.stockpile.coins ?? 0,
       ironIngot: saved.stockpile.ironIngot ?? 0,
       ironTool: saved.stockpile.ironTool ?? 0,
+      ancientEmber: saved.stockpile.ancientEmber ?? 0,
+      ancientBlueprint: saved.stockpile.ancientBlueprint ?? 0,
     });
     this.merchantTicksLeft = saved.merchantTicksLeft;
 
     this.grid.resetWithSeed(saved.worldSeed ?? 2026);
+    this.tribeSystem.importTribes(
+      saved.worldSeed ?? 2026,
+      this.grid,
+      saved.tribes,
+      saved.tribeVillagers,
+      saved.activeRumor,
+      saved.tribeCouriers,
+      saved.regionalCaravans
+    );
+    this.outpostSystem.importOutposts(saved.outposts);
+    this.guildSystem.importPriorities(saved.guildPriorities);
     if (saved.dirtyChunks && saved.dirtyChunks.length > 0) {
       this.grid.applyDirtyChunks(saved.dirtyChunks);
     } else if (saved.tiles) {
@@ -1330,7 +2216,10 @@ export class SimulationEngine {
         v.energy = match.energy ?? 90;
         v.warmth = match.warmth ?? 95;
         v.hasIronTool = match.hasIronTool ?? false;
+        v.toolDurability = match.toolDurability ?? (v.hasIronTool ? 150 : 0);
         v.trait = match.trait ?? 'HARDWORKER';
+        v.guildId = match.guildId ?? 'general';
+        v.assignedOutpostId = match.assignedOutpostId ?? null;
         v.chattingUntilTick = 0;
         v.socialCooldownUntilTick = 0;
         v.taskState = 'IDLE';
@@ -1387,7 +2276,8 @@ export class SimulationEngine {
         this.roomSystem.getRooms(),
         this.world.entities,
         this.stockpile,
-        this.computeHappiness()
+        this.computeHappiness(),
+        this.hasPinnacleBuilding()
       ),
       activeTaskCount: this.taskManager.getCount(),
       gridRevision: this.gridRevision,
@@ -1398,9 +2288,32 @@ export class SimulationEngine {
       merchantPos: { ...this.merchantSystem.pos },
       merchantFacing: this.merchantSystem.facing,
       parkingTile: { ...MERCHANT_PARKING_TILE },
-      tradeOffers: this.merchantSystem.getOffers(),
+      tradeOffers: this.merchantSystem.getOffers(this.tribeSystem, this.marketSaturation),
       activeEvent: this.eventSystem.activeEvent,
       ruinNotification: this.ruinNotification,
+      hudNotice: this.hudNotice,
+      furnacesLit: this.furnacesLit,
+      autoMaintainEnabled: this.autoMaintainEnabled,
+      covenantCompleted: this.covenantCompleted,
+      ruinsExploredCount: this.ruinsExploredCount,
+      tribes: this.tribeSystem.tribes.map((t) => ({
+        ...t,
+        homeTile: { ...t.homeTile },
+        pendingBuilds: t.pendingBuilds.map((b) => ({ ...b })),
+        stockpile: { ...t.stockpile },
+      })),
+      tribeVillagers: this.tribeSystem.tribeVillagers.map((v) => ({
+        ...v,
+        bedTile: v.bedTile ? { ...v.bedTile } : null,
+      })),
+      tribeCouriers: this.tribeSystem.tribeCouriers.map((c) => ({ ...c })),
+      regionalCaravans: this.tribeSystem.regionalCaravans.map((c) => ({
+        ...c,
+        cargo: { ...c.cargo },
+      })),
+      activeRumor: this.tribeSystem.activeRumor ? { ...this.tribeSystem.activeRumor } : null,
+      outposts: this.outpostSystem.exportOutposts(),
+      guildPriorities: this.guildSystem.exportPriorities(),
       villagers: this.world.entities.map((v) => ({
         ...v,
         position: { ...v.position },

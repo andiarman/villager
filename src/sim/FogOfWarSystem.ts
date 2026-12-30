@@ -89,6 +89,37 @@ export class FogOfWarSystem {
     this.revision++;
   }
 
+  public isWithinExploreRange(x: number, y: number, maxDist = 80): boolean {
+    if (this.allRevealed) return true;
+    if (Math.hypot(x + 0.5 - 28.5, y + 0.5 - 30.5) <= maxDist) return true;
+    const maxDistSq = maxDist * maxDist;
+    for (const key of this.chunks.keys()) {
+      const [cxStr, cyStr] = key.split(',');
+      const cx = Number(cxStr);
+      const cy = Number(cyStr);
+      const centerX = cx * CHUNK_SIZE + CHUNK_SIZE / 2;
+      const centerY = cy * CHUNK_SIZE + CHUNK_SIZE / 2;
+      const dx = centerX - (x + 0.5);
+      const dy = centerY - (y + 0.5);
+      if (dx * dx + dy * dy <= (maxDist + CHUNK_SIZE) * (maxDist + CHUNK_SIZE)) {
+        const buf = this.chunks.get(key);
+        if (!buf) continue;
+        for (let ly = 0; ly < CHUNK_SIZE; ly += 2) {
+          for (let lx = 0; lx < CHUNK_SIZE; lx += 2) {
+            if (buf[ly * CHUNK_SIZE + lx] === 1) {
+              const wx = cx * CHUNK_SIZE + lx + 0.5;
+              const wy = cy * CHUNK_SIZE + ly + 0.5;
+              const ddx = wx - (x + 0.5);
+              const ddy = wy - (y + 0.5);
+              if (ddx * ddx + ddy * ddy <= maxDistSq) return true;
+            }
+          }
+        }
+      }
+    }
+    return false;
+  }
+
   public exportFog(): SerializedFogChunk[] {
     const out: SerializedFogChunk[] = [];
     for (const [key, buf] of this.chunks.entries()) {

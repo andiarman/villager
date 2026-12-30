@@ -1,5 +1,5 @@
 import type { Texture } from 'pixi.js';
-import type { MerchantId, VillagerVariant } from '../sim/types';
+import type { CarryItemType, MerchantId, TribeId, VillagerVariant } from '../sim/types';
 import {
   applyColoredOutline,
   bufferToTexture,
@@ -34,6 +34,7 @@ export interface ColonyTextures {
   berryBushEmpty: Texture;
   ancientRuin: Texture;
   oreDeposit: Texture;
+  cinderDeposit: Texture;
   treeSmallTrunk: Texture;
   treeSmallCanopy: Texture;
   treeLargeTrunk: Texture;
@@ -49,6 +50,10 @@ export interface ColonyTextures {
   smelter: Texture;
   anvil: Texture;
   watchtower: Texture;
+  outpostBanner: [Texture, Texture];
+  blastFurnace: Texture;
+  watermillFrames: [Texture, Texture, Texture, Texture];
+  covenantHall: Texture;
   roads: Texture[];
   fences: Texture[];
   villagerFrames: Record<VillagerVariant, Texture[]>;
@@ -57,11 +62,16 @@ export interface ColonyTextures {
   merchantPortraits: Record<MerchantId, string>;
   merchantCarts: Record<MerchantId, [Texture, Texture, Texture, Texture]>;
   merchantStalls: Record<MerchantId, [Texture, Texture]>;
+  tribeBanners: Record<TribeId, Texture>;
+  tribeVillagerFrames: Record<TribeId, Texture[]>;
+  carryItems: Record<CarryItemType, Texture>;
+  emoteBubbles: Record<'chat' | 'heart' | 'work' | 'bread' | 'warm' | 'music', Texture>;
   idleBubble: Texture;
   sleepBubble: Texture;
   coldBubble: Texture;
   chatBubble: Texture;
   taskMarker: Texture;
+  exploreFlag: [Texture, Texture];
   doorWood: Texture;
   walls: Texture[];
   seasonal: {
@@ -345,6 +355,37 @@ function createOreDeposit(): Texture {
   fillRect(buf, 27, 24, 2, 2, PALETTE.warmStone.shadow);
   fillRect(buf, 27, 24, 1, 1, PALETTE.warmStone.highlight);
   fillRect(buf, 15, 28, 2, 1, PALETTE.warmStone.fissure);
+  return bufferToTexture(buf);
+}
+
+function createCinderDeposit(): Texture {
+  const buf = createBuffer(32, 32);
+  fillEllipse(buf, 16, 23, 14, 5, PALETTE.iron.outline, 175);
+  drawContactShadow(buf, 16, 26, 13, 4, 100);
+
+  fillPolygon(buf, [[4, 24], [7, 17], [13, 20], [11, 26]], PALETTE.iron.shadow);
+  fillPolygon(buf, [[19, 21], [25, 16], [28, 23], [22, 26]], PALETTE.iron.shadow);
+  fillPolygon(buf, [[10, 24], [16, 21], [22, 24], [16, 27]], PALETTE.warmStone.fissure);
+
+  // Dark basalt shards with glowing ember cracks
+  drawJaggedRock(buf, [[6, 21], [8, 12], [13, 15], [12, 22]], [[8, 12], [11, 13], [10, 18], [7, 17]], PALETTE.iron.shadow, PALETTE.iron.midtone);
+  drawJaggedRock(buf, [[19, 21], [21, 11], [26, 14], [25, 21]], [[21, 11], [24, 13], [23, 17], [20, 16]], PALETTE.iron.shadow, PALETTE.iron.midtone);
+  drawJaggedRock(buf, [[12, 17], [15, 5], [20, 8], [19, 18]], [[15, 5], [18, 7], [16, 14], [13, 12]], PALETTE.iron.midtone, PALETTE.iron.highlight);
+  drawJaggedRock(buf, [[9, 23], [11, 15], [16, 17], [15, 24]], [[11, 15], [14, 16], [13, 20], [10, 19]], PALETTE.iron.shadow, PALETTE.iron.midtone);
+  drawJaggedRock(buf, [[16, 24], [18, 14], [23, 17], [21, 24]], [[16, 17], [19, 15], [20, 20], [17, 22]], PALETTE.iron.shadow, PALETTE.iron.midtone);
+
+  // Glowing ember veins
+  fillRect(buf, 15, 9, 2, 4, PALETTE.ore.midtone);
+  fillRect(buf, 16, 10, 1, 2, PALETTE.ore.spark);
+  fillRect(buf, 9, 16, 2, 3, PALETTE.ore.highlight);
+  fillRect(buf, 21, 15, 2, 3, PALETTE.ore.midtone);
+  fillRect(buf, 22, 16, 1, 1, PALETTE.ore.spark);
+  fillRect(buf, 13, 19, 3, 2, PALETTE.ore.midtone);
+  fillRect(buf, 14, 20, 1, 1, PALETTE.ore.spark);
+
+  applyColoredOutline(buf, PALETTE.iron.outline);
+  fillRect(buf, 3, 25, 2, 1, PALETTE.iron.shadow);
+  fillRect(buf, 27, 24, 2, 2, PALETTE.iron.shadow);
   return bufferToTexture(buf);
 }
 
@@ -1110,6 +1151,32 @@ function createTaskMarker(): Texture {
   return bufferToTexture(buf);
 }
 
+function createExploreFlag(frame: number): Texture {
+  const buf = createBuffer(16, 24);
+  drawContactShadow(buf, 5, 21, 5, 2, 0.35);
+  // Wooden pole
+  fillRect(buf, 4, 4, 2, 18, PALETTE.wood.midtone);
+  fillRect(buf, 4, 4, 1, 18, PALETTE.wood.highlight);
+  // Gold finial
+  fillRect(buf, 4, 2, 2, 2, PALETTE.ore.spark);
+  // Waving flag cloth (2 frames)
+  if (frame === 0) {
+    fillRect(buf, 6, 4, 7, 6, PALETTE.fabric.terracottaMid);
+    fillRect(buf, 6, 4, 5, 2, PALETTE.fabric.terracottaLight);
+    fillRect(buf, 6, 8, 7, 2, PALETTE.fabric.terracottaShadow);
+    fillRect(buf, 11, 5, 3, 4, PALETTE.fabric.terracottaMid);
+    fillRect(buf, 8, 6, 2, 2, PALETTE.ore.spark);
+  } else {
+    fillRect(buf, 6, 5, 6, 6, PALETTE.fabric.terracottaMid);
+    fillRect(buf, 6, 5, 4, 2, PALETTE.fabric.terracottaLight);
+    fillRect(buf, 6, 9, 6, 2, PALETTE.fabric.terracottaShadow);
+    fillRect(buf, 11, 4, 3, 5, PALETTE.fabric.terracottaLight);
+    fillRect(buf, 8, 7, 2, 2, PALETTE.ore.spark);
+  }
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
 function createWaterFrame(frame: number): Texture {
   const buf = createBuffer(16, 16);
   fillRect(buf, 0, 0, 16, 16, PALETTE.water.midtone);
@@ -1376,6 +1443,251 @@ function createSeasonalOverlays() {
   };
 }
 
+function createOutpostBanner(frame: number): Texture {
+  const buf = createBuffer(24, 36);
+  drawContactShadow(buf, 12, 33, 10, 3, 95);
+  // Supply crate at base
+  fillRect(buf, 13, 25, 8, 8, PALETTE.wood.midtone);
+  fillRect(buf, 13, 25, 8, 2, PALETTE.wood.highlight);
+  fillRect(buf, 14, 28, 6, 1, PALETTE.wood.seam);
+  // Sturdy wooden pole + crossbar
+  fillRect(buf, 9, 4, 3, 29, PALETTE.wood.barkMid);
+  fillRect(buf, 9, 4, 1, 29, PALETTE.wood.highlight);
+  fillRect(buf, 5, 7, 13, 2, PALETTE.wood.midtone);
+  // Hanging lantern on left
+  fillRect(buf, 5, 9, 3, 4, PALETTE.iron.shadow);
+  fillRect(buf, 6, 10, 1, 2, PALETTE.ore.spark);
+  // Large waving banner cloth (2 frames)
+  if (frame === 0) {
+    fillRect(buf, 12, 8, 9, 13, PALETTE.fabric.terracottaMid);
+    fillRect(buf, 12, 8, 7, 3, PALETTE.fabric.terracottaLight);
+    fillRect(buf, 13, 18, 7, 3, PALETTE.fabric.terracottaShadow);
+    fillRect(buf, 15, 11, 3, 4, PALETTE.ore.spark);
+  } else {
+    fillRect(buf, 12, 9, 8, 12, PALETTE.fabric.terracottaMid);
+    fillRect(buf, 12, 9, 6, 3, PALETTE.fabric.terracottaLight);
+    fillRect(buf, 12, 19, 8, 3, PALETTE.fabric.terracottaShadow);
+    fillRect(buf, 14, 12, 3, 4, PALETTE.ore.spark);
+    fillRect(buf, 20, 10, 2, 9, PALETTE.fabric.terracottaLight);
+  }
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createBlastFurnace(): Texture {
+  const buf = createBuffer(24, 32);
+  drawContactShadow(buf, 12, 29, 10, 3, 95);
+  // Tall stone & iron chimney
+  fillRect(buf, 8, 2, 8, 13, PALETTE.iron.shadow);
+  fillRect(buf, 9, 2, 6, 2, PALETTE.iron.highlight);
+  fillRect(buf, 8, 6, 8, 1, PALETTE.iron.outline);
+  // Main stone body
+  fillRect(buf, 4, 13, 16, 8, PALETTE.warmStone.highlight);
+  fillRect(buf, 4, 21, 16, 8, PALETTE.warmStone.cliffFace);
+  fillRect(buf, 5, 14, 14, 2, PALETTE.iron.midtone);
+  // Glowing lower hearth
+  fillRect(buf, 7, 22, 10, 6, PALETTE.ore.shadow);
+  fillRect(buf, 8, 23, 8, 4, PALETTE.ore.midtone);
+  fillRect(buf, 9, 24, 6, 3, PALETTE.ore.highlight);
+  fillRect(buf, 10, 25, 4, 2, PALETTE.ore.spark);
+  applyColoredOutline(buf, PALETTE.iron.outline);
+  return bufferToTexture(buf);
+}
+
+function createWatermill(frame: number): Texture {
+  const buf = createBuffer(32, 32);
+  drawContactShadow(buf, 16, 29, 14, 3, 90);
+  // Wooden mill house on left
+  fillRect(buf, 3, 12, 17, 16, PALETTE.wood.midtone);
+  fillRect(buf, 4, 13, 15, 3, PALETTE.wood.highlight);
+  fillPolygon(buf, [[1, 13], [11, 4], [21, 13]], PALETTE.wood.shadow);
+  fillPolygon(buf, [[3, 12], [11, 5], [15, 12]], PALETTE.wood.plankHighlight);
+  fillRect(buf, 9, 20, 5, 8, PALETTE.wood.dark);
+  // Rotating paddle wheel on right (4 frames)
+  fillEllipse(buf, 24, 21, 6, 6, PALETTE.wood.barkShadow);
+  fillEllipse(buf, 24, 21, 4, 4, PALETTE.wood.barkMid);
+  fillRect(buf, 23, 20, 2, 2, PALETTE.iron.highlight);
+  if (frame % 2 === 0) {
+    fillRect(buf, 23, 14, 2, 14, PALETTE.wood.highlight);
+    fillRect(buf, 17, 20, 14, 2, PALETTE.wood.highlight);
+  } else {
+    fillRect(buf, 19, 16, 2, 2, PALETTE.wood.highlight);
+    fillRect(buf, 27, 16, 2, 2, PALETTE.wood.highlight);
+    fillRect(buf, 19, 24, 2, 2, PALETTE.wood.highlight);
+    fillRect(buf, 27, 24, 2, 2, PALETTE.wood.highlight);
+  }
+  if (frame === 1 || frame === 3) {
+    fillRect(buf, 21, 27, 6, 1, PALETTE.water.highlight);
+  }
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createCovenantHall(): Texture {
+  const buf = createBuffer(48, 40);
+  drawContactShadow(buf, 24, 37, 21, 4, 100);
+  // Stone foundation
+  fillRect(buf, 4, 27, 40, 9, PALETTE.warmStone.cliffFace);
+  fillRect(buf, 4, 26, 40, 2, PALETTE.warmStone.highlight);
+  // Wooden grand hall walls
+  fillRect(buf, 6, 15, 36, 12, PALETTE.wood.midtone);
+  fillRect(buf, 7, 16, 34, 2, PALETTE.wood.highlight);
+  // Gabled roof
+  fillPolygon(buf, [[2, 16], [24, 3], [46, 16]], PALETTE.fabric.terracottaShadow);
+  fillPolygon(buf, [[5, 15], [24, 4], [28, 15]], PALETTE.fabric.terracottaMid);
+  // Grand doorway
+  fillRect(buf, 20, 23, 8, 13, PALETTE.wood.dark);
+  fillRect(buf, 21, 24, 6, 11, PALETTE.wood.barkShadow);
+  // 3 Tribe banners (Rimba green, Penempa red, Hilir blue)
+  fillRect(buf, 10, 17, 4, 8, PALETTE.foliage.midtone);
+  fillRect(buf, 11, 18, 2, 2, PALETTE.ore.spark);
+  fillRect(buf, 22, 13, 4, 7, PALETTE.fabric.terracottaLight);
+  fillRect(buf, 23, 14, 2, 2, PALETTE.ore.spark);
+  fillRect(buf, 34, 17, 4, 8, PALETTE.fabric.slateMid);
+  fillRect(buf, 35, 18, 2, 2, PALETTE.ore.spark);
+  // Brazier in front of door
+  fillRect(buf, 14, 33, 5, 4, PALETTE.iron.shadow);
+  fillRect(buf, 15, 30, 3, 3, PALETTE.ore.highlight);
+  fillRect(buf, 16, 29, 2, 2, PALETTE.ore.spark);
+  fillRect(buf, 29, 33, 5, 4, PALETTE.iron.shadow);
+  fillRect(buf, 30, 30, 3, 3, PALETTE.ore.highlight);
+  fillRect(buf, 31, 29, 2, 2, PALETTE.ore.spark);
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createCarryItem(item: CarryItemType): Texture {
+  const buf = createBuffer(8, 8);
+  if (item === 'wood') {
+    fillRect(buf, 1, 2, 6, 4, PALETTE.wood.barkMid);
+    fillRect(buf, 2, 2, 4, 1, PALETTE.wood.highlight);
+    fillRect(buf, 1, 4, 1, 2, PALETTE.wood.plankHighlight);
+  } else if (item === 'ore') {
+    fillRect(buf, 2, 2, 4, 4, PALETTE.ore.midtone);
+    fillRect(buf, 3, 2, 2, 2, PALETTE.ore.highlight);
+    fillRect(buf, 3, 3, 1, 1, PALETTE.ore.spark);
+  } else if (item === 'wheat') {
+    fillRect(buf, 2, 1, 4, 5, PALETTE.wheat.ripeMid);
+    fillRect(buf, 3, 1, 2, 3, PALETTE.wheat.ripeLight);
+    fillRect(buf, 3, 6, 2, 1, PALETTE.wood.midtone);
+  } else if (item === 'bread') {
+    fillRect(buf, 1, 3, 6, 3, PALETTE.wood.highlight);
+    fillRect(buf, 2, 2, 4, 2, PALETTE.ore.spark);
+  } else {
+    fillRect(buf, 1, 3, 6, 3, PALETTE.iron.midtone);
+    fillRect(buf, 2, 3, 4, 1, PALETTE.iron.highlight);
+  }
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createEmoteBubble(kind: 'chat' | 'heart' | 'work' | 'bread' | 'warm' | 'music'): Texture {
+  const buf = createBuffer(12, 12);
+  fillRect(buf, 1, 1, 10, 8, PALETTE.fabric.highlight);
+  fillRect(buf, 5, 9, 2, 2, PALETTE.fabric.highlight);
+  if (kind === 'heart') {
+    fillRect(buf, 3, 3, 2, 2, PALETTE.fabric.terracottaMid);
+    fillRect(buf, 7, 3, 2, 2, PALETTE.fabric.terracottaMid);
+    fillRect(buf, 4, 4, 4, 2, PALETTE.fabric.terracottaLight);
+    fillRect(buf, 5, 6, 2, 1, PALETTE.fabric.terracottaMid);
+  } else if (kind === 'work') {
+    fillRect(buf, 5, 3, 2, 5, PALETTE.wood.midtone);
+    fillRect(buf, 3, 3, 6, 2, PALETTE.iron.midtone);
+  } else if (kind === 'bread') {
+    fillRect(buf, 3, 4, 6, 3, PALETTE.wood.highlight);
+    fillRect(buf, 4, 3, 4, 1, PALETTE.ore.spark);
+  } else if (kind === 'warm') {
+    fillRect(buf, 4, 4, 4, 4, PALETTE.ore.midtone);
+    fillRect(buf, 5, 3, 2, 4, PALETTE.ore.spark);
+  } else if (kind === 'music') {
+    fillRect(buf, 4, 3, 4, 1, PALETTE.fabric.slateMid);
+    fillRect(buf, 4, 4, 1, 3, PALETTE.fabric.slateMid);
+    fillRect(buf, 7, 4, 1, 3, PALETTE.fabric.slateMid);
+    fillRect(buf, 3, 6, 2, 2, PALETTE.fabric.slateMid);
+    fillRect(buf, 6, 6, 2, 2, PALETTE.fabric.slateMid);
+  } else {
+    fillRect(buf, 3, 4, 1, 2, PALETTE.wood.outline);
+    fillRect(buf, 5, 4, 1, 2, PALETTE.wood.outline);
+    fillRect(buf, 7, 4, 1, 2, PALETTE.wood.outline);
+  }
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createTribeBanner(id: TribeId): Texture {
+  const buf = createBuffer(16, 24);
+  drawContactShadow(buf, 8, 22, 5, 2, 85);
+  fillRect(buf, 6, 3, 2, 19, PALETTE.wood.barkMid);
+  fillRect(buf, 6, 3, 1, 19, PALETTE.wood.highlight);
+  fillRect(buf, 5, 5, 8, 2, PALETTE.wood.midtone);
+  const cloth =
+    id === 'rimba'
+      ? PALETTE.foliage.midtone
+      : id === 'penempa'
+        ? PALETTE.fabric.terracottaMid
+        : PALETTE.fabric.slateMid;
+  const clothHi =
+    id === 'rimba'
+      ? PALETTE.foliage.highlight
+      : id === 'penempa'
+        ? PALETTE.fabric.terracottaLight
+        : PALETTE.fabric.midtone;
+  fillRect(buf, 6, 7, 6, 9, cloth);
+  fillRect(buf, 7, 8, 4, 3, clothHi);
+  fillRect(buf, 8, 11, 2, 2, PALETTE.ore.spark);
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
+function createTribeVillagerFrame(id: TribeId, frame: number): Texture {
+  const buf = createBuffer(16, 24);
+  const bob = frame === 1 || frame === 3 ? -1 : 0;
+  drawContactShadow(buf, 8, 22, 4, 2, 85);
+
+  const shirt =
+    id === 'rimba'
+      ? PALETTE.foliage.midtone
+      : id === 'penempa'
+        ? PALETTE.fabric.terracottaMid
+        : PALETTE.fabric.slateMid;
+  const pants =
+    id === 'rimba'
+      ? PALETTE.wood.barkShadow
+      : id === 'penempa'
+        ? PALETTE.iron.shadow
+        : PALETTE.fabric.slateShadow;
+
+  const legL = frame === 1 ? -1 : 0;
+  const legR = frame === 3 ? -1 : 0;
+  fillRect(buf, 5, 17 + legL, 2, 4, pants);
+  fillRect(buf, 9, 17 + legR, 2, 4, pants);
+
+  fillRect(buf, 4, 11 + bob, 8, 7, shirt);
+  if (id === 'penempa') {
+    fillRect(buf, 5, 12 + bob, 6, 6, PALETTE.wood.barkMid);
+  }
+  fillRect(buf, 3, 12 + bob, 1, 4, PALETTE.character.skinMid);
+  fillRect(buf, 12, 12 + bob, 1, 4, PALETTE.character.skinMid);
+
+  // Head
+  fillRect(buf, 5, 4 + bob, 6, 7, PALETTE.character.skinMid);
+  fillRect(buf, 6, 8 + bob, 1, 1, PALETTE.character.eye);
+  fillRect(buf, 9, 8 + bob, 1, 1, PALETTE.character.eye);
+
+  if (id === 'rimba') {
+    fillRect(buf, 5, 3 + bob, 6, 2, PALETTE.wood.barkShadow);
+    fillRect(buf, 4, 5 + bob, 8, 1, PALETTE.foliage.highlight);
+  } else if (id === 'penempa') {
+    fillRect(buf, 5, 3 + bob, 6, 2, PALETTE.iron.midtone);
+  } else {
+    fillRect(buf, 4, 4 + bob, 8, 2, PALETTE.fabric.midtone);
+    fillRect(buf, 5, 2 + bob, 6, 2, PALETTE.fabric.midtone);
+  }
+
+  applyColoredOutline(buf, PALETTE.wood.outline);
+  return bufferToTexture(buf);
+}
+
 export function createColonyTextures(): ColonyTextures {
   return {
     grassBase: [createGrassBase(0), createGrassBase(1), createGrassBase(2)],
@@ -1392,6 +1704,7 @@ export function createColonyTextures(): ColonyTextures {
     berryBushEmpty: createBerryBush(false),
     ancientRuin: createAncientRuin(),
     oreDeposit: createOreDeposit(),
+    cinderDeposit: createCinderDeposit(),
     treeSmallTrunk: createTreeSmallTrunk(),
     treeSmallCanopy: createTreeSmallCanopy(),
     treeLargeTrunk: createTreeLargeTrunk(),
@@ -1407,6 +1720,15 @@ export function createColonyTextures(): ColonyTextures {
     smelter: createSmelter(),
     anvil: createAnvil(),
     watchtower: createWatchtower(),
+    outpostBanner: [createOutpostBanner(0), createOutpostBanner(1)],
+    blastFurnace: createBlastFurnace(),
+    watermillFrames: [
+      createWatermill(0),
+      createWatermill(1),
+      createWatermill(2),
+      createWatermill(3),
+    ],
+    covenantHall: createCovenantHall(),
     roads: Array.from({ length: 16 }, (_, mask) => createRoadStone(mask)),
     fences: Array.from({ length: 16 }, (_, mask) => createFence(mask)),
     villagerFrames: {
@@ -1475,11 +1797,37 @@ export function createColonyTextures(): ColonyTextures {
       bu_rini: [createMerchantStall('bu_rini', 0), createMerchantStall('bu_rini', 1)],
       ardi: [createMerchantStall('ardi', 0), createMerchantStall('ardi', 1)],
     },
+    tribeBanners: {
+      rimba: createTribeBanner('rimba'),
+      penempa: createTribeBanner('penempa'),
+      hilir: createTribeBanner('hilir'),
+    },
+    tribeVillagerFrames: {
+      rimba: [0, 1, 2, 3].map((f) => createTribeVillagerFrame('rimba', f)),
+      penempa: [0, 1, 2, 3].map((f) => createTribeVillagerFrame('penempa', f)),
+      hilir: [0, 1, 2, 3].map((f) => createTribeVillagerFrame('hilir', f)),
+    },
+    carryItems: {
+      wood: createCarryItem('wood'),
+      ore: createCarryItem('ore'),
+      wheat: createCarryItem('wheat'),
+      bread: createCarryItem('bread'),
+      iron: createCarryItem('iron'),
+    },
+    emoteBubbles: {
+      chat: createEmoteBubble('chat'),
+      heart: createEmoteBubble('heart'),
+      work: createEmoteBubble('work'),
+      bread: createEmoteBubble('bread'),
+      warm: createEmoteBubble('warm'),
+      music: createEmoteBubble('music'),
+    },
     idleBubble: createIdleBubble(),
     sleepBubble: createSleepBubble(),
     coldBubble: createColdBubble(),
     chatBubble: createChatBubble(),
     taskMarker: createTaskMarker(),
+    exploreFlag: [createExploreFlag(0), createExploreFlag(1)],
     doorWood: createDoorWood(),
     walls: Array.from({ length: 16 }, (_, mask) => createWall(mask)),
     seasonal: createSeasonalOverlays(),

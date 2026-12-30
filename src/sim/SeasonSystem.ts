@@ -51,13 +51,14 @@ export class SeasonSystem {
 
   public getDaylightRange(): SeasonDaylight {
     switch (this.season) {
-      case 'SUMMER':
-        return { dawnStart: 0.12, dayStart: 0.2, duskStart: 0.74, nightStart: 0.86 };
-      case 'WINTER':
-        return { dawnStart: 0.2, dayStart: 0.28, duskStart: 0.6, nightStart: 0.72 };
       case 'SPRING':
+        return { dawnStart: 0.15, dayStart: 0.22, duskStart: 0.74, nightStart: 0.8 };
+      case 'SUMMER':
+        return { dawnStart: 0.1, dayStart: 0.18, duskStart: 0.78, nightStart: 0.85 };
       case 'AUTUMN':
-        return { dawnStart: 0.15, dayStart: 0.24, duskStart: 0.68, nightStart: 0.82 };
+        return { dawnStart: 0.2, dayStart: 0.27, duskStart: 0.68, nightStart: 0.75 };
+      case 'WINTER':
+        return { dawnStart: 0.28, dayStart: 0.35, duskStart: 0.61, nightStart: 0.68 };
     }
   }
 

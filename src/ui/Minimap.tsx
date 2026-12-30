@@ -69,6 +69,10 @@ function drawMapSnapshot(
         data[idx] = 255;
         data[idx + 1] = 213;
         data[idx + 2] = 107;
+      } else if (tile.resource === 'cinder_deposit') {
+        data[idx] = 255;
+        data[idx + 1] = 78;
+        data[idx + 2] = 36;
       } else if (tile.structure === 'road_stone') {
         data[idx] = 166;
         data[idx + 1] = 162;
@@ -77,6 +81,10 @@ function drawMapSnapshot(
         data[idx] = 138;
         data[idx + 1] = 95;
         data[idx + 2] = 52;
+      } else if (tile.prop === 'covenant_hall') {
+        data[idx] = 255;
+        data[idx + 1] = 213;
+        data[idx + 2] = 107;
       } else if (tile.prop === 'watchtower') {
         data[idx] = 255;
         data[idx + 1] = 190;
@@ -99,6 +107,49 @@ function drawMapSnapshot(
   }
   ctx.putImageData(img, 0, 0);
 
+  // Active explore flags
+  for (const task of engine.taskManager.getAllTasks()) {
+    if (task.type !== 'EXPLORE') continue;
+    const fx = Math.floor((task.targetX + 0.5 - originTileX) / tilesPerPx);
+    const fy = Math.floor((task.targetY + 0.5 - originTileY) / tilesPerPx);
+    if (fx >= 0 && fx < pixelSize && fy >= 0 && fy < pixelSize) {
+      ctx.fillStyle = '#ffa630';
+      ctx.fillRect(fx - 2, fy - 2, 4, 4);
+      ctx.fillStyle = '#ffd56b';
+      ctx.fillRect(fx - 1, fy - 1, 2, 2);
+    }
+  }
+
+  // Active Outposts
+  for (const outpost of engine.outpostSystem.outposts) {
+    const ox = Math.floor((outpost.x + 0.5 - originTileX) / tilesPerPx);
+    const oy = Math.floor((outpost.y + 0.5 - originTileY) / tilesPerPx);
+    if (ox >= 0 && ox < pixelSize && oy >= 0 && oy < pixelSize) {
+      ctx.fillStyle = '#a855f7';
+      ctx.fillRect(ox - 2, oy - 2, 5, 5);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(ox - 1, oy - 1, 3, 3);
+    }
+  }
+
+  // Discovered Tribes
+  const tribeColors = {
+    rimba: '#2d6a2e',
+    penempa: '#b83b28',
+    hilir: '#3b78b8',
+  } as const;
+  for (const tribe of engine.tribeSystem.tribes) {
+    if (!tribe.discovered) continue;
+    const tx = Math.floor((tribe.homeTile.x + 0.5 - originTileX) / tilesPerPx);
+    const ty = Math.floor((tribe.homeTile.y + 0.5 - originTileY) / tilesPerPx);
+    if (tx >= 0 && tx < pixelSize && ty >= 0 && ty < pixelSize) {
+      ctx.fillStyle = '#f7f3eb';
+      ctx.fillRect(tx - 3, ty - 3, 6, 6);
+      ctx.fillStyle = tribeColors[tribe.id];
+      ctx.fillRect(tx - 2, ty - 2, 4, 4);
+    }
+  }
+
   // Villagers
   for (const v of engine.world.entities) {
     const vx = Math.floor((v.position.x - originTileX) / tilesPerPx);
@@ -106,6 +157,17 @@ function drawMapSnapshot(
     if (vx >= 0 && vx < pixelSize && vy >= 0 && vy < pixelSize) {
       ctx.fillStyle = '#ffd56b';
       ctx.fillRect(vx - 1, vy - 1, 3, 3);
+    }
+  }
+
+  // Regional Merchant Caravans in explored area
+  for (const car of engine.tribeSystem.regionalCaravans) {
+    if (!engine.fogSystem.isExplored(Math.floor(car.x), Math.floor(car.y))) continue;
+    const cx = Math.floor((car.x - originTileX) / tilesPerPx);
+    const cy = Math.floor((car.y - originTileY) / tilesPerPx);
+    if (cx >= 0 && cx < pixelSize && cy >= 0 && cy < pixelSize) {
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(cx - 2, cy - 2, 4, 4);
     }
   }
 
