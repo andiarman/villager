@@ -1,3 +1,8 @@
+export interface WorkerInitMsg {
+  type: 'INIT';
+  wasmUrl: string;
+}
+
 export interface WorkerFindPathMsg {
   type: 'FIND_PATH';
   requestId: number;
@@ -11,6 +16,8 @@ export interface WorkerFindPathMsg {
   goalX: number;
   goalY: number;
 }
+
+export type WorkerInMsg = WorkerInitMsg | WorkerFindPathMsg;
 
 export interface WorkerPathResultMsg {
   type: 'PATH_RESULT';
@@ -94,12 +101,12 @@ interface LembahWasmExports {
 let wasmExports: LembahWasmExports | null = null;
 let wasmInitStarted = false;
 
-function initWasmInWorker(): void {
+function initWasmInWorker(explicitUrl?: string): void {
   if (wasmInitStarted) return;
   wasmInitStarted = true;
   try {
-    // Resolve relative to worker bundle URL (e.g. /assets/worker.js -> ../wasm/lembah_sim.wasm)
-    const wasmUrl = new URL('../wasm/lembah_sim.wasm', self.location.href).href;
+    const wasmUrl =
+      explicitUrl ?? new URL('../wasm/lembah_sim.wasm', self.location.href).href;
     fetch(wasmUrl)
       .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error('WASM fetch failed'))))
       .then((bytes) => WebAssembly.instantiate(bytes))
@@ -113,8 +120,6 @@ function initWasmInWorker(): void {
     wasmExports = null;
   }
 }
-
-initWasmInWorker();
 
 function runLocalAStar(
   walkable: Uint8Array,
@@ -389,9 +394,16 @@ function computePath(msg: WorkerFindPathMsg): { x: number; y: number }[] {
   return runLocalAStar(walkable, width, height, originX, originY, sx, sy, target.x, target.y, 3600);
 }
 
-self.onmessage = (e: MessageEvent<WorkerFindPathMsg>) => {
+self.onmessage = (e: MessageEvent<WorkerInMsg>) => {
   const msg = e.data;
+  if (msg.type === 'INIT') {
+    initWasmInWorker(msg.wasmUrl);
+    return;
+  }
   if (msg.type === 'FIND_PATH') {
+    if (!wasmInitStarted) {
+      initWasmInWorker();
+    }
     const path = computePath(msg);
     const res: WorkerPathResultMsg = {
       type: 'PATH_RESULT',

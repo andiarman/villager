@@ -1271,9 +1271,10 @@ export class TribeSystem {
     dayCount: number,
     stats: DemographicStats,
     addLog: (kind: WorldLogKind, text: string) => void
-  ): void {
+  ): boolean {
     const DAYS_PER_YEAR = 48;
     const toRemove = new Set<string>();
+    let gridMutated = false;
 
     for (const v of this.tribeVillagers) {
       v.ageDays += 1;
@@ -1289,7 +1290,7 @@ export class TribeSystem {
         if (v.health <= 0) {
           toRemove.add(v.id);
           stats.deathsStarvation++;
-          this.placeTribeGravestone(grid, v);
+          if (this.placeTribeGravestone(grid, v)) gridMutated = true;
           addLog('death', `${v.name} (${tribe.name}) meninggal karena kelaparan.`);
           continue;
         }
@@ -1300,7 +1301,7 @@ export class TribeSystem {
         if (v.health <= 0) {
           toRemove.add(v.id);
           stats.deathsPlague++;
-          this.placeTribeGravestone(grid, v);
+          if (this.placeTribeGravestone(grid, v)) gridMutated = true;
           addLog('death', `${v.name} (${tribe.name}) meninggal karena wabah.`);
           continue;
         }
@@ -1313,7 +1314,7 @@ export class TribeSystem {
         if (roll < 0.04) {
           toRemove.add(v.id);
           stats.deathsOldAge++;
-          this.placeTribeGravestone(grid, v);
+          if (this.placeTribeGravestone(grid, v)) gridMutated = true;
           addLog('death', `${v.name} (${tribe.name}) meninggal karena usia tua.`);
         }
       }
@@ -1386,14 +1387,17 @@ export class TribeSystem {
         addLog('build', `${tribe.cityName ?? tribe.name} berkembang ke Tingkat ${tribe.expansionLevel}!`);
       }
     }
+    return gridMutated;
   }
 
-  private placeTribeGravestone(grid: GridSystem, v: TribeVillager): void {
+  private placeTribeGravestone(grid: GridSystem, v: TribeVillager): boolean {
     const tx = Math.floor(v.x);
     const ty = Math.floor(v.y);
     const tile = grid.getTile(tx, ty);
     if (tile && tile.terrain !== 'water' && tile.prop === 'none' && tile.structure !== 'wall_wood') {
       grid.setProp(tx, ty, 'gravestone');
+      return true;
     }
+    return false;
   }
 }

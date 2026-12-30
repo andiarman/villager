@@ -335,7 +335,7 @@ export class ColonyRenderer {
     window.addEventListener('pointerup', this.onPointerUpBound);
     app.canvas.addEventListener('contextmenu', this.onContextMenuBound);
 
-    this.unsubSnap = this.engine.subscribe((s) => {
+    this.unsubSnap = this.engine.subscribeRender((s) => {
       this.cachedSnap = s;
     });
     app.ticker.add((ticker) => {
@@ -862,7 +862,7 @@ export class ColonyRenderer {
       ? [...this.lightSources, this.merchantDynamicLight]
       : this.lightSources;
 
-    const furnacesLit = this.engine.getSnapshot().furnacesLit;
+    const furnacesLit = this.cachedSnap?.furnacesLit ?? true;
     for (const light of lights) {
       if (light.isFurnace && !furnacesLit) continue;
       const flicker =
@@ -2485,6 +2485,7 @@ export class ColonyRenderer {
   private syncTaskOverlays(): void {
     if (!this.textures) return;
     const tasks = this.engine.taskManager.getAllTasks();
+    const observerView = this.cachedSnap?.observerMode ?? true;
 
     this.taskOverlayContainer.removeChildren();
     this.taskProgressGraphics.clear();
@@ -2552,7 +2553,7 @@ export class ColonyRenderer {
         continue;
       }
 
-      if (!this.engine.getSnapshot().observerMode) {
+      if (!observerView) {
         const marker = new Sprite(this.textures.taskMarker);
         marker.position.set(px, py);
         this.taskOverlayContainer.addChild(marker);

@@ -58,7 +58,7 @@ export class AutonomousMayorSystem {
     // 2. Trade & Diplomacy
     this.handleTradeAndDiplomacy(ctx);
 
-    // 3. Scan local village area (8..54) once per mayor tick
+    // 3. Scan loaded village chunks within full build radius (±50 around 30,30)
     let bedCount = 0;
     let farmlandCount = 0;
     let ovenCount = 0;
@@ -71,11 +71,12 @@ export class AutonomousMayorSystem {
     let localTrees = 0;
     let localOre = 0;
 
-    for (let y = 5; y <= 55; y++) {
-      for (let x = 5; x <= 55; x++) {
-        const t = ctx.grid.getTile(x, y);
-        if (!t) continue;
+    for (const chunk of ctx.grid.chunkSystem.getLoadedChunks()) {
+      for (const t of chunk.cells) {
         if (t.tribeOwnerId) continue;
+        const dx = t.x - 30;
+        const dy = t.y - 30;
+        if (Math.abs(dx) > 50 || Math.abs(dy) > 50) continue;
         if (t.prop === 'bed') bedCount++;
         if (t.prop === 'oven') ovenCount++;
         if (t.prop === 'smelter') smelterCount++;
@@ -85,7 +86,7 @@ export class AutonomousMayorSystem {
         if (t.prop === 'watermill') watermillCount++;
         if (t.prop === 'covenant_hall') covenantHallCount++;
         if (t.structure === 'farmland') farmlandCount++;
-        if (Math.hypot(x - 30, y - 30) <= 25) {
+        if (dx * dx + dy * dy <= 625) {
           if (t.resource === 'tree_large' || t.resource === 'tree_small') localTrees++;
           if (t.resource === 'ore_deposit') localOre++;
         }
@@ -130,10 +131,17 @@ export class AutonomousMayorSystem {
     // 4b. Furnish any existing house floors that lack beds, crates, or flower pots
     this.furnishExistingHouses(ctx);
 
-    // 5. Housing expansion (6x5 cottage with 2-tile clear buffer) if beds <= villagers.length + 1
+    // 5. Housing expansion (6x5 cottage: 17 walls*2 + 1 door*2 + 12 floors*1 + 1 torch*1 = 49 wood, plus 6 wood reserve for beds = 55 wood)
+    let pendingHouseWalls = 0;
+    let pendingBeds = 0;
+    for (const task of ctx.taskManager.getAllTasks()) {
+      if (task.type === 'build_wall' || task.type === 'build_door') pendingHouseWalls++;
+      else if (task.type === 'build_bed') pendingBeds++;
+    }
     if (
-      bedCount <= ctx.villagers.length + 1 &&
-      ctx.stockpile.wood >= 50 &&
+      pendingHouseWalls === 0 &&
+      bedCount + pendingBeds <= ctx.villagers.length + 1 &&
+      ctx.stockpile.wood >= 55 &&
       ctx.dayCount - this.lastHouseBuildDay >= 1
     ) {
       if (this.tryPlanHouse(ctx)) {
@@ -333,13 +341,16 @@ export class AutonomousMayorSystem {
     const tasks = ctx.taskManager.getAllTasks();
     let queued = 0;
 
-    for (let y = 6; y <= 58 && queued < 2; y++) {
-      for (let x = 6; x <= 58 && queued < 2; x++) {
+    for (const chunk of ctx.grid.chunkSystem.getLoadedChunks()) {
+      if (queued >= 2) break;
+      for (const t of chunk.cells) {
+        if (queued >= 2) break;
+        const x = t.x;
+        const y = t.y;
+        if (Math.abs(x - 30) > 50 || Math.abs(y - 30) > 50) continue;
         // Never overwrite or clutter the starter main house
         if (x >= 24 && x <= 33 && y >= 27 && y <= 33) continue;
-
-        const t = ctx.grid.getTile(x, y);
-        if (!t || t.tribeOwnerId || t.structure !== 'floor_wood' || t.prop !== 'none') continue;
+        if (t.tribeOwnerId || t.structure !== 'floor_wood' || t.prop !== 'none') continue;
 
         // Place furniture neatly against a wall only, keeping central aisle & doors clear
         const touchesWall =
@@ -408,23 +419,23 @@ export class AutonomousMayorSystem {
     if (!bestSite) return false;
     const { x: bx, y: by } = bestSite;
 
-    // Build floor, perimeter walls + door, and entrance torch (furnishExistingHouses adds beds/crates/pots on floor_wood)
-    ctx.queueTool('build_torch', bx + 1, by + H);
+    // Queue perimeter walls & door FIRST (guaranteed enclosure), then interior floor, then entrance torch
     for (let dy = 0; dy < H; dy++) {
       for (let dx = 0; dx < W; dx++) {
+        const isBorder = dx === 0 || dx === W - 1 || dy === 0 || dy === H - 1;
+        if (!isBorder) continue;
         const tx = bx + dx;
         const ty = by + dy;
-        const isBorder = dx === 0 || dx === W - 1 || dy === 0 || dy === H - 1;
         const isDoor = dy === H - 1 && dx === 2;
-        if (isDoor) {
-          ctx.queueTool('build_door', tx, ty);
-        } else if (isBorder) {
-          ctx.queueTool('build_wall', tx, ty);
-        } else {
-          ctx.queueTool('build_floor', tx, ty);
-        }
+        ctx.queueTool(isDoor ? 'build_door' : 'build_wall', tx, ty);
       }
     }
+    for (let dy = 1; dy < H - 1; dy++) {
+      for (let dx = 1; dx < W - 1; dx++) {
+        ctx.queueTool('build_floor', bx + dx, by + dy);
+      }
+    }
+    ctx.queueTool('build_torch', bx + 1, by + H);
     return true;
   }
 

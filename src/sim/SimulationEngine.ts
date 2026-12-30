@@ -47,6 +47,7 @@ export type SoundListener = (payload: SoundPayload) => void;
 export type NewDayListener = (snapshot: SimSnapshot) => void;
 
 const FIXED_TICK_MS = 100;
+const UI_NOTIFY_INTERVAL_MS = 125;
 const VILLAGER_SPEED_TILES_PER_TICK = 0.28;
 const MERCHANT_ROTATION_TICKS = TICKS_PER_DAY;
 const DAY_LENGTH_TICKS = TICKS_PER_DAY; // 2400 ticks full day-night cycle
@@ -172,6 +173,8 @@ export class SimulationEngine {
   private cachedCovenantHall = false;
   private cachedTreeCount = 0;
   private readonly listeners = new Set<SimListener>();
+  private readonly renderListeners = new Set<SimListener>();
+  private lastUiNotifyMs = 0;
   private readonly soundListeners = new Set<SoundListener>();
   private readonly newDayListeners = new Set<NewDayListener>();
 
@@ -891,7 +894,18 @@ export class SimulationEngine {
     }
 
     if (ticked) {
-      this.notify();
+      // Renderer receives every tick-batch; React UI is throttled to ~8 Hz to avoid 60 FPS re-renders.
+      const snap = this.getSnapshot();
+      for (const listener of this.renderListeners) {
+        listener(snap);
+      }
+      const now = Date.now();
+      if (now - this.lastUiNotifyMs >= UI_NOTIFY_INTERVAL_MS) {
+        this.lastUiNotifyMs = now;
+        for (const listener of this.listeners) {
+          listener(snap);
+        }
+      }
     }
   }
 
@@ -940,12 +954,16 @@ export class SimulationEngine {
           if (regrew) this.gridRevision++;
         }
         this.runDailyDemographics();
-        this.tribeSystem.tickDailyDemographics(
-          this.grid,
-          this.dayCount,
-          this.demographicStats,
-          (kind, text) => this.economySystem.addLog(this.dayCount, kind, text)
-        );
+        if (
+          this.tribeSystem.tickDailyDemographics(
+            this.grid,
+            this.dayCount,
+            this.demographicStats,
+            (kind, text) => this.economySystem.addLog(this.dayCount, kind, text)
+          )
+        ) {
+          this.gridRevision++;
+        }
         this.economySystem.evaluateInstant(
           this.stockpile,
           this.tribeSystem.tribes,
@@ -1481,6 +1499,7 @@ export class SimulationEngine {
     const tile = this.grid.getTile(bx, by);
     if (tile && tile.prop === 'bed' && !tile.bedOwnerId) {
       this.grid.setBedOwner(bx, by, v.id);
+      this.gridRevision++;
       this.notify();
     }
   }
@@ -1628,14 +1647,19 @@ export class SimulationEngine {
     }
     const tx = Math.floor(v.position.x);
     const ty = Math.floor(v.position.y);
-    for (const tile of this.grid.getAllTiles()) {
-      if (tile.prop === 'bed' && tile.bedOwnerId === v.id) {
+    let bedCleared = false;
+    this.ensureGridCache();
+    for (const tile of this.cachedBeds) {
+      if (tile.bedOwnerId === v.id) {
         this.grid.setBedOwner(tile.x, tile.y, null);
+        bedCleared = true;
       }
     }
     const cur = this.grid.getTile(tx, ty);
     if (cur && cur.terrain !== 'water' && cur.prop === 'none' && cur.structure !== 'wall_wood' && cur.structure !== 'door_wood') {
       this.grid.setProp(tx, ty, 'gravestone');
+      this.gridRevision++;
+    } else if (bedCleared) {
       this.gridRevision++;
     }
 
@@ -1883,8 +1907,10 @@ export class SimulationEngine {
             if (fails >= 2) {
               this.taskPathFailCounts.delete(task.id);
               this.taskManager.removeTask(task.id);
-              this.hudNotice = { id: this.nextHudNoticeId++, kind: 'unreachable' };
-              this.notify();
+              if (!this.observerMode) {
+                this.hudNotice = { id: this.nextHudNoticeId++, kind: 'unreachable' };
+                this.notify();
+              }
             } else {
               this.taskManager.releaseTask(task.id);
             }
@@ -1952,8 +1978,10 @@ export class SimulationEngine {
                   if (fails >= 2) {
                     this.taskPathFailCounts.delete(currentTask.id);
                     this.taskManager.removeTask(currentTask.id);
-                    this.hudNotice = { id: this.nextHudNoticeId++, kind: 'unreachable' };
-                    this.notify();
+                    if (!this.observerMode) {
+                      this.hudNotice = { id: this.nextHudNoticeId++, kind: 'unreachable' };
+                      this.notify();
+                    }
                   } else {
                     this.taskManager.releaseTask(currentTask.id);
                   }
@@ -2758,6 +2786,11 @@ export class SimulationEngine {
   }
 
   public getSnapshot(): SimSnapshot {
+    const econTotals = this.economySystem.computeTotals(
+      this.stockpile,
+      this.tribeSystem.tribes,
+      this.tribeSystem.regionalCaravans
+    );
     return {
       tick: this.tickCount,
       gameSeconds: Math.floor((this.tickCount * FIXED_TICK_MS) / 1000),
@@ -2808,16 +2841,8 @@ export class SimulationEngine {
       covenantCompleted: this.covenantCompleted,
       ruinsExploredCount: this.ruinsExploredCount,
       inflationRate: this.economySystem.inflationRate,
-      globalMoneySupply: this.economySystem.computeTotals(
-        this.stockpile,
-        this.tribeSystem.tribes,
-        this.tribeSystem.regionalCaravans
-      ).moneySupply,
-      globalGoodsIndex: this.economySystem.computeTotals(
-        this.stockpile,
-        this.tribeSystem.tribes,
-        this.tribeSystem.regionalCaravans
-      ).goodsIndex,
+      globalMoneySupply: econTotals.moneySupply,
+      globalGoodsIndex: econTotals.goodsIndex,
       totalWorldTrees: this.countWorldTrees(),
       economyHistory: this.economySystem.history,
       worldLog: this.economySystem.worldLog,
@@ -2869,8 +2894,21 @@ export class SimulationEngine {
     };
   }
 
+  /** Per-tick-batch snapshot stream for the PixiJS renderer (not throttled). */
+  public subscribeRender(listener: SimListener): () => void {
+    this.renderListeners.add(listener);
+    listener(this.getSnapshot());
+    return () => {
+      this.renderListeners.delete(listener);
+    };
+  }
+
   private notify(): void {
     const snap = this.getSnapshot();
+    this.lastUiNotifyMs = Date.now();
+    for (const listener of this.renderListeners) {
+      listener(snap);
+    }
     for (const listener of this.listeners) {
       listener(snap);
     }

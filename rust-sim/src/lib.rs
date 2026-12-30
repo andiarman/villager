@@ -2,7 +2,10 @@
 // Zero external crates, zero heap allocations in hot pathfinding loops.
 
 const MAX_GRID_CELLS: usize = 128 * 128; // 16,384 cells
-const MAX_PATH_LEN: usize = 2048;
+// A cell may be re-pushed when a cheaper g is found, so the open-list heap needs headroom.
+const HEAP_CAP: usize = MAX_GRID_CELLS * 4;
+// A path can never be longer than the number of cells in the window.
+const MAX_PATH_LEN: usize = MAX_GRID_CELLS;
 
 static mut WALKABLE: [u8; MAX_GRID_CELLS] = [0; MAX_GRID_CELLS];
 static mut CLOSED: [u8; MAX_GRID_CELLS] = [0; MAX_GRID_CELLS];
@@ -10,21 +13,21 @@ static mut BEST_G: [i32; MAX_GRID_CELLS] = [i32::MAX; MAX_GRID_CELLS];
 static mut PARENT: [i32; MAX_GRID_CELLS] = [-1; MAX_GRID_CELLS];
 
 // Binary min-heap buffers (flat, zero allocation)
-static mut HEAP_IDX: [u16; MAX_GRID_CELLS] = [0; MAX_GRID_CELLS];
-static mut HEAP_F: [i32; MAX_GRID_CELLS] = [0; MAX_GRID_CELLS];
-static mut HEAP_G: [i32; MAX_GRID_CELLS] = [0; MAX_GRID_CELLS];
+static mut HEAP_IDX: [u16; HEAP_CAP] = [0; HEAP_CAP];
+static mut HEAP_F: [i32; HEAP_CAP] = [0; HEAP_CAP];
+static mut HEAP_G: [i32; HEAP_CAP] = [0; HEAP_CAP];
 
 // Output path buffer: interleaved [x0, y0, x1, y1, ...]
 static mut PATH_OUT: [i16; MAX_PATH_LEN * 2] = [0; MAX_PATH_LEN * 2];
 
 #[no_mangle]
 pub extern "C" fn get_walkable_ptr() -> *mut u8 {
-    unsafe { core::ptr::addr_of_mut!(WALKABLE) as *mut u8 }
+    core::ptr::addr_of_mut!(WALKABLE) as *mut u8
 }
 
 #[no_mangle]
 pub extern "C" fn get_path_out_ptr() -> *const i16 {
-    unsafe { core::ptr::addr_of!(PATH_OUT) as *const i16 }
+    core::ptr::addr_of!(PATH_OUT) as *const i16
 }
 
 #[inline(always)]
@@ -32,8 +35,12 @@ fn manhattan(ax: i32, ay: i32, bx: i32, by: i32) -> i32 {
     (ax - bx).abs() + (ay - by).abs()
 }
 
+/// Returns false (and pushes nothing) when the heap is full, instead of writing out of bounds.
 #[inline(always)]
-unsafe fn heap_push(len: &mut usize, idx: u16, f: i32, g: i32) {
+unsafe fn heap_push(len: &mut usize, idx: u16, f: i32, g: i32) -> bool {
+    if *len >= HEAP_CAP {
+        return false;
+    }
     let mut i = *len;
     *len += 1;
     while i > 0 {
@@ -49,6 +56,7 @@ unsafe fn heap_push(len: &mut usize, idx: u16, f: i32, g: i32) {
     HEAP_IDX[i] = idx;
     HEAP_F[i] = f;
     HEAP_G[i] = g;
+    true
 }
 
 #[inline(always)]
@@ -197,16 +205,24 @@ pub extern "C" fn find_path_wasm(
             return 0;
         }
 
-        // Reconstruct backwards into temp slice of PATH_OUT, then reverse
+        // Reconstruct backwards into PATH_OUT, then reverse.
+        // If the chain is longer than the buffer, fail safely instead of returning a truncated
+        // path whose first waypoint is far from the start (which would make agents walk through walls).
         let mut count: usize = 0;
         let mut cur = goal_idx as i32;
-        while cur >= 0 && cur != start_idx as i32 && count < MAX_PATH_LEN {
+        while cur >= 0 && cur != start_idx as i32 {
+            if count >= MAX_PATH_LEN {
+                return 0;
+            }
             let px = (cur % width) as i16;
             let py = (cur / width) as i16;
             PATH_OUT[count * 2] = px;
             PATH_OUT[count * 2 + 1] = py;
             count += 1;
             cur = PARENT[cur as usize];
+        }
+        if cur != start_idx as i32 {
+            return 0;
         }
 
         // Reverse in place
